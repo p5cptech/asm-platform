@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # ADR Attack Surface Management v1.0.18
 
 A self-hosted Attack Surface Management (ASM) application for authorized external asset inventory, reconnaissance workflows, vulnerability findings, and vulnerability-intelligence correlation.
@@ -455,3 +456,6 @@ See `RELEASE-NOTES-v1.0.30.md` for the modern UI layer, compact technology rows,
 
 ## v1.0.31
 See `RELEASE-NOTES-v1.0.31.md` for the Network ASM layout refresh, SNMP community display, per-host Services, technology de-duplication and vulnerabilities derived from Services + Technologies.
+=======
+# asm-platform
+>>>>>>> 089fd7582db6a182df51782d5c748c5ff5154b75
