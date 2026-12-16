@@ -1,0 +1,12 @@
+.env
+*.db
+*.sqlite3
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+dist/
+artifacts/
+backups/
+*.dump
+*.tar.gz
