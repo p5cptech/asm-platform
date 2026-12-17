@@ -268,7 +268,27 @@ def _record_server_header(db: Session, asset: Asset, server: str, powered_by: st
     powered_by = (powered_by or "").strip()[:255]
     if server:
         asset.web_server = server
-        match = re.search(r"(?i)(apache(?:\s+httpd)?|nginx|openresty|microsoft-iis|litespeed|caddy|gunicorn|werkzeug|kestrel|cloudflare|tomcat|jetty)(?:[/\s]([0-9][a-zA-Z0-9._-]*))?", server)
+        match = re.search(
+            r"""
+            (
+                apache (?: \s+ httpd )?
+                | nginx
+                | openresty
+                | microsoft-iis
+                | litespeed
+                | caddy
+                | gunicorn
+                | werkzeug
+                | kestrel
+                | cloudflare
+                | tomcat
+                | jetty
+            )
+            (?: [ /\s ] ( [0-9] [a-zA-Z0-9._-]* ) )?
+            """,
+            server,
+            re.IGNORECASE | re.VERBOSE,
+        )
         if match:
             product = match.group(1).strip()
             version = match.group(2) or ""
@@ -453,8 +473,21 @@ class _ScopedLinkParser(HTMLParser):
 
 
 _SOURCE_ASSET_REF = re.compile(
-    r"(?i)(?:(?:https?:)?//[^\s\"'`<>\\]+?\.(?:mjs|cjs|js|json)(?:\?[^\s\"'`<>]*)?|"
-    r"(?:\.\.?/|/)?[a-z0-9_~!$&()*+,;=:@%-][a-z0-9_~!$&()*+,;=:@%./-]*?\.(?:mjs|cjs|js|json)(?:\?[^\s\"'`<>]*)?)"
+    r"""
+    (?:
+        (?: https? : )? //
+        [^\s"'`<>\\]+?
+        \. (?: mjs | cjs | js | json )
+        (?: \? [^\s"'`<>]* )?
+      |
+        (?: \.? \. / | / )?
+        [a-z0-9_~!$&()*+,;=:@%-]
+        [a-z0-9_~!$&()*+,;=:@%./-]*?
+        \. (?: mjs | cjs | js | json )
+        (?: \? [^\s"'`<>]* )?
+    )
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
 
 
@@ -586,7 +619,15 @@ def _curl_crawl(db: Session, job: ScanJob, group_id: int, targets: list[str], op
                 label = generator.group(1).strip()
                 version_match = re.search(r"(?i)(.*?)[ /]([0-9][A-Za-z0-9._+-]*)$", label)
                 html_technologies.append({"vendor": "CMS / Framework", "product": version_match.group(1).strip() if version_match else label, "version": version_match.group(2) if version_match else "", "source": "html_generator"})
-            for library, version in re.findall(r"(?i)(jquery|bootstrap|react|vue|angular|lodash)[-./]([0-9]+(?:\.[0-9]+){1,3})", body_text[:500000]):
+            for library, version in re.findall(
+                r"""
+                ( jquery | bootstrap | react | vue | angular | lodash )
+                [-./]
+                ( [0-9]+ (?: \. [0-9]+ ){1,3} )
+                """,
+                body_text[:500000],
+                re.IGNORECASE | re.VERBOSE,
+            ):
                 html_technologies.append({"vendor": "JavaScript Library", "product": library, "version": version, "source": "script_or_asset_reference"})
             source_refs = _source_asset_references(body_text)
             records.append(json.dumps({
@@ -853,7 +894,20 @@ def _extract_dirsearch_records(output: str) -> list[dict]:
     for line in (output or "").splitlines():
         # Support common dirsearch rows such as `200 - 123B - /admin/` and
         # `[200] https://host/admin/` without treating negative status rows as hits.
-        match = re.search(r"(?P<status>200|201|202|204|206|301|302|307|308|401|403)\s+(?:[-|]\s*)?.*?(?P<url>https?://[^\s]+|/[^\s]+)", line)
+        match = re.search(
+            r"""
+            (?P<status>
+                200 | 201 | 202 | 204 | 206
+                | 301 | 302 | 307 | 308 | 401 | 403
+            )
+            \s+
+            (?: [-|] \s* )?
+            .*?
+            (?P<url> https?:// [^\s]+ | / [^\s]+ )
+            """,
+            line,
+            re.VERBOSE,
+        )
         if match:
             records.append({"status": int(match.group("status")), "url": match.group("url")})
     return records
@@ -910,7 +964,21 @@ def _sensitive_resource_content_valid(path: str, body: str, content_type: str) -
     if path.endswith("/server-status"):
         return "apache server status" in low or ("server uptime" in low and "server version" in low)
     if path.endswith(".sql") or "/dump" in path:
-        return bool(re.search(r"(?im)^\s*(?:--\s*(?:mysql|postgresql|mariadb)|create\s+table|insert\s+into|copy\s+\S+\s+from)", text))
+        return bool(
+            re.search(
+                r"""
+                ^ \s*
+                (?:
+                    -- \s* (?: mysql | postgresql | mariadb )
+                    | create \s+ table
+                    | insert \s+ into
+                    | copy \s+ \S+ \s+ from
+                )
+                """,
+                text,
+                re.IGNORECASE | re.MULTILINE | re.VERBOSE,
+            )
+        )
     if path.endswith((".zip", ".gz", ".tgz", ".tar", ".7z", ".rar", ".bak", ".old")) or "/backup" in path:
         file_types = {"application/zip", "application/x-gzip", "application/gzip", "application/x-tar", "application/x-7z-compressed", "application/vnd.rar"}
         if content_type.split(";", 1)[0].strip().lower() in file_types:
