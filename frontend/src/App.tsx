@@ -130,10 +130,19 @@ type View =
   | "User & RBAC";
 
 // Certificate dates may be ISO (from the TLS probe) or human strings (SSLScan);
-// format the former, pass the latter through.
+// format the former with an explicit year (validity years matter), pass the latter through.
 function fmtCertDate(v: any): string {
   if (!v) return "—";
-  return typeof v === "string" && v.includes("T") ? dateShort(v) : String(v);
+  if (typeof v !== "string" || !v.includes("T")) return String(v);
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return v;
+  return d.toLocaleString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 type Group = {
