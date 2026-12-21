@@ -2548,6 +2548,15 @@ def list_ticket_integrations(request: Request, db: Session = Depends(get_db)):
     return [_integration_dict(i) for i in db.scalars(select(TicketIntegration).order_by(TicketIntegration.id)).all()]
 
 
+@app.get("/api/v1/ticketing/targets")
+def list_ticket_targets(request: Request, db: Session = Depends(get_db)):
+    """Enabled integrations (no secrets) for the ticket-filing roles to choose from."""
+    if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
+        raise HTTPException(403, "Filing tickets requires the Analyst, Network Operator or Admin role")
+    rows = db.scalars(select(TicketIntegration).where(TicketIntegration.enabled.is_(True)).order_by(TicketIntegration.id)).all()
+    return [{"id": i.id, "name": i.name, "provider": i.provider} for i in rows]
+
+
 @app.post("/api/v1/ticketing/integrations", status_code=201)
 def create_ticket_integration(payload: TicketIntegrationIn, request: Request, db: Session = Depends(get_db)):
     if _principal(request).get("role") != "admin":

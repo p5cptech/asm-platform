@@ -30,11 +30,16 @@ def _body_for(finding: dict) -> str:
 
 
 def _post(url: str, payload: dict, headers: dict, timeout: int = 12) -> tuple[bool, dict | str]:
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, method="POST")
-    req.add_header("Content-Type", "application/json")
-    for k, v in headers.items():
-        req.add_header(k, v)
+    if not isinstance(url, str) or not url.lower().startswith(("http://", "https://")):
+        return False, f"invalid URL (must start with http:// or https://): {url!r}"
+    try:
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=data, method="POST")
+        req.add_header("Content-Type", "application/json")
+        for k, v in headers.items():
+            req.add_header(k, v)
+    except Exception as exc:  # noqa: BLE001 — malformed URL/headers must not crash the caller
+        return False, f"could not build request: {str(exc)[:200]}"
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (admin-configured)
             raw = resp.read().decode("utf-8", "replace")

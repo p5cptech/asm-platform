@@ -5824,16 +5824,31 @@ function FindingsPage({
       notify(e.message, "error");
     }
   };
-  const fileTicket = async (r: any) => {
+  const [ticketTargets, setTicketTargets] = useState<any[]>([]);
+  const [ticketPickRow, setTicketPickRow] = useState<any>(null);
+  useEffect(() => {
+    api<any[]>("/api/v1/ticketing/targets")
+      .then(setTicketTargets)
+      .catch(() => setTicketTargets([]));
+  }, []);
+  const fileTicket = async (r: any, integrationId?: number) => {
+    setTicketPickRow(null);
     try {
-      const res = await api<any>(`/api/v1/findings/${r.id}/ticket`, {
-        method: "POST",
-      });
+      const res = await api<any>(
+        `/api/v1/findings/${r.id}/ticket${integrationId ? `?integration_id=${integrationId}` : ""}`,
+        { method: "POST" },
+      );
       notify(`Ticket created: ${res.ticket_ref || res.ticket_url || "ok"}`);
       onRefresh();
     } catch (e: any) {
       notify(e.message, "error");
     }
+  };
+  const onFileClick = (r: any) => {
+    if (ticketTargets.length === 0)
+      notify("Configure a ticketing integration first (Admin ▸ Ticketing)", "error");
+    else if (ticketTargets.length === 1) fileTicket(r, ticketTargets[0].id);
+    else setTicketPickRow(r);
   };
   const [riskRow, setRiskRow] = useState<any>(null);
   const [riskReason, setRiskReason] = useState("");
@@ -6100,7 +6115,7 @@ function FindingsPage({
                 ) : (
                   <button
                     className="button button-quiet button-sm"
-                    onClick={() => fileTicket(r)}
+                    onClick={() => onFileClick(r)}
                   >
                     <Send size={13} /> File
                   </button>
@@ -6147,6 +6162,42 @@ function FindingsPage({
           }
         />
       </section>
+      {ticketPickRow && (
+        <Modal
+          title="Choose ticket destination"
+          subtitle={ticketPickRow.title}
+          onClose={() => setTicketPickRow(null)}
+        >
+          <div className="form-body">
+            <p className="muted-text">
+              Several integrations are enabled — pick where to file this finding.
+            </p>
+            <div className="channel-grid">
+              {ticketTargets.map((t) => (
+                <button
+                  key={t.id}
+                  className="panel channel-card"
+                  style={{ textAlign: "left", cursor: "pointer" }}
+                  onClick={() => fileTicket(ticketPickRow, t.id)}
+                >
+                  <div className="channel-head">
+                    <strong>{t.name}</strong>
+                    <Badge value={t.provider} kind="status" />
+                  </div>
+                </button>
+              ))}
+            </div>
+            <div className="modal-actions">
+              <button
+                className="button button-quiet"
+                onClick={() => setTicketPickRow(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {assignRow && (
         <Modal
           title="Assign owner"
