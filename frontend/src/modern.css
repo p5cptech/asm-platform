@@ -1885,6 +1885,15 @@ table tbody tr:hover td {
   color: var(--muted);
   font-weight: 600;
 }
+.vgroup-split {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted2, var(--muted));
+}
+.vgroup-split b {
+  color: var(--text);
+  font-weight: 600;
+}
 .vgroup-bar {
   display: flex;
   gap: 2px;
