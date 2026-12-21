@@ -330,6 +330,24 @@ def run_network_assessment(assessment_id: int) -> dict:
         db.add(NetworkSnapshot(scope_id=scope.id, assessment_id=assessment.id, summary=dict(assessment.summary or {}), inventory=snapshot_inventory, vendor_audit=list(vendor_audit_rows), snmp_audit=dict(assessment.summary.get("snmp_audit", {}))))
         db.add(ActivityLog(actor=assessment.requested_by, action="network_assessment_completed", resource_type="network_assessment", resource_id=str(assessment.id), details=assessment.summary))
         db.commit()
+        # Best-effort exposure alert: newly-observed open services since the last run.
+        try:
+            new_services = changes.get("new_services") or []
+            if new_services:
+                from .notifications import dispatch_event
+                items = [
+                    {"cve_id": "", "severity": "info", "cvss_score": None,
+                     "asset": f"{s.get('ip_address')}:{s.get('port')}/{s.get('protocol')}"}
+                    for s in new_services
+                ]
+                dispatch_event(
+                    db, "new_exposure",
+                    f"{len(new_services)} new network service(s) exposed",
+                    f"Network assessment of {assessment.target} found {len(new_services)} newly-open service(s).",
+                    items,
+                )
+        except Exception:
+            pass
         return {"assessment_id": assessment.id, "status": assessment.status, **assessment.summary}
     except Exception as exc:
         row = db.get(NetworkAssessment, assessment_id)

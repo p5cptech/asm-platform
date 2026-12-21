@@ -10,3 +10,8 @@ artifacts/
 backups/
 *.dump
 *.tar.gz
+
+# Backup env files may contain secrets — never track
+.env.*
+!.env.example
+*.bak

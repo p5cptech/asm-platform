@@ -1952,12 +1952,30 @@ export function VulnerabilitiesPage({
         ) : (
           <div className="vgroup-grid">
             {cards.map((c) => {
-              const open = dedupeByCve(c.list.filter(isOpen));
-              const sc: Record<string, number> = {};
-              open.forEach((r) => {
-                sc[r.severity] = (sc[r.severity] || 0) + 1;
+              // Count vulnerable product/version entries (the rows shown in the
+              // detail list), split into open vs acknowledged — not raw CVEs.
+              const entries = new Map<string, any[]>();
+              c.list.forEach((r) => {
+                const k = versionKey(r);
+                if (!entries.has(k)) entries.set(k, []);
+                entries.get(k)!.push(r);
               });
-              const total = open.length;
+              let openCount = 0;
+              let ackCount = 0;
+              const sc: Record<string, number> = {};
+              entries.forEach((list) => {
+                const openRows = list.filter(isOpen);
+                if (openRows.length) {
+                  openCount++;
+                  const worst = openRows.reduce((w, r) =>
+                    sevRank(r.severity) < sevRank(w.severity) ? r : w,
+                  );
+                  sc[worst.severity] = (sc[worst.severity] || 0) + 1;
+                } else if (list.some((r) => r.status === "accepted_risk")) {
+                  ackCount++;
+                }
+              });
+              const total = openCount + ackCount;
               return (
                 <button
                   key={c.key}
@@ -1969,8 +1987,17 @@ export function VulnerabilitiesPage({
                     {c.assets} assets <i>·</i> {displayType(c.status)}
                   </span>
                   <span className="vgroup-count">{total}</span>
-                  <span className="vgroup-label">OPEN VULNERABILITIES</span>
-                  {total > 0 && (
+                  <span className="vgroup-label">VULNERABILITIES</span>
+                  <span className="vgroup-split">
+                    <b>{openCount}</b> open
+                    {ackCount > 0 && (
+                      <>
+                        {" · "}
+                        <b>{ackCount}</b> acknowledged
+                      </>
+                    )}
+                  </span>
+                  {openCount > 0 && (
                     <span className="vgroup-bar">
                       {[
                         "critical",

@@ -25,7 +25,7 @@ from .models import (
     AssetGroup, ScopeEntry, Asset, AssetGroupMembership, Service, Technology, Finding,
     Vulnerability, ExploitRecord, AssetIntelMatch, IntelSource, IntelSyncJob, ScanJob, ScanLog, DiscoveredURL,
     Incident, ActivityLog, ScanSchedule, ThreatIntelRecord, ScanArtifact, HttpSecurityHeader,
-    NetworkScope, NetworkScopeRequest, NetworkAssessment, NetworkSnapshot, NetworkDevice, NetworkService, CredentialAssessment, TrafficCapture, ApiUser, ApiSession, AssetSnapshot, AccountRequest, SnmpAudit, NetworkDeviceSnmp,
+    NetworkScope, NetworkScopeRequest, NetworkAssessment, NetworkSnapshot, NetworkDevice, NetworkService, CredentialAssessment, TrafficCapture, ApiUser, ApiSession, AssetSnapshot, AccountRequest, SnmpAudit, NetworkDeviceSnmp, NetworkDeviceCve, CveReplayRun, NotificationChannel, NotificationLog, TlsCertificate, DnsRecord, TicketIntegration,
 )
 from .services.scope import normalize_domain, hostname_in_root, get_authorized_roots
 from .services.intelligence import ensure_sources
@@ -128,7 +128,18 @@ def startup():
     network_scope_columns = {column["name"] for column in inspect(engine).get_columns("network_scopes")}
     network_assessment_columns = {column["name"] for column in inspect(engine).get_columns("network_assessments")}
     network_scope_indexes = inspect(engine).get_indexes("network_scopes")
+    finding_columns = {column["name"] for column in inspect(engine).get_columns("findings")}
     with engine.begin() as connection:
+        if "risk_reason" not in finding_columns:
+            connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN risk_reason TEXT NOT NULL DEFAULT ''")
+            connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN risk_accepted_by VARCHAR(80) NOT NULL DEFAULT ''")
+            connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN risk_accepted_at TIMESTAMPTZ NULL" if engine.dialect.name == "postgresql" else "ALTER TABLE findings ADD COLUMN risk_accepted_at DATETIME NULL")
+            connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN risk_valid_until TIMESTAMPTZ NULL" if engine.dialect.name == "postgresql" else "ALTER TABLE findings ADD COLUMN risk_valid_until DATETIME NULL")
+        if "assignee" not in finding_columns:
+            connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN assignee VARCHAR(80) NOT NULL DEFAULT ''")
+            connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN ticket_url VARCHAR(500) NOT NULL DEFAULT ''")
+            connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN ticket_ref VARCHAR(80) NOT NULL DEFAULT ''")
+            connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN resolved_at TIMESTAMPTZ NULL" if engine.dialect.name == "postgresql" else "ALTER TABLE findings ADD COLUMN resolved_at DATETIME NULL")
         if "user_owner" not in group_columns:
             connection.exec_driver_sql("ALTER TABLE asset_groups ADD COLUMN user_owner VARCHAR(160) NOT NULL DEFAULT ''")
         # Older releases stored every scan requester as "operator". Keep that
@@ -350,6 +361,8 @@ class DirectSubdomainScanCreate(BaseModel):
 
 class FindingUpdate(BaseModel):
     status: Literal["new", "needs_validation", "confirmed", "in_progress", "accepted_risk", "false_positive", "resolved", "reopened"]
+    risk_reason: str | None = Field(default=None, max_length=2000)
+    risk_valid_until: str | None = None  # ISO date (YYYY-MM-DD) or datetime; required-by-UI when accepting risk
 
 
 class ScheduleCreate(BaseModel):
@@ -428,6 +441,24 @@ def _asset_dict(db: Session, asset: Asset):
     }
 
 
+SLA_DAYS = {"critical": 7, "high": 14, "medium": 30, "low": 60, "informational": 0}
+_CLOSED_STATUSES = {"resolved", "false_positive", "accepted_risk"}
+
+
+def _finding_sla(finding: Finding) -> dict:
+    now = datetime.now(timezone.utc)
+    first = _aware_dt(finding.first_seen) or now
+    age_days = (now - first).days
+    sla_days = SLA_DAYS.get(finding.severity, 0)
+    out = {"age_days": age_days, "sla_days": sla_days, "due_at": None, "days_remaining": None, "overdue": False}
+    if sla_days and finding.status not in _CLOSED_STATUSES:
+        due = first + timedelta(days=sla_days)
+        out["due_at"] = _dt(due)
+        out["days_remaining"] = (due - now).days
+        out["overdue"] = due < now
+    return out
+
+
 def _finding_dict(db: Session, finding: Finding):
     asset = db.get(Asset, finding.asset_id) if finding.asset_id else None
     evidence = finding.evidence or {}
@@ -450,6 +481,11 @@ def _finding_dict(db: Session, finding: Finding):
         "asset": asset.value if asset else "—", "asset_id": asset.id if asset else None,
         "host": host, "ip_address": ip_address, "affected": affected,
         "http_status": asset.http_status if asset else None, "asset_type": asset.asset_type if asset else ("network_device" if ev_ip else ""),
+        "risk_reason": finding.risk_reason, "risk_accepted_by": finding.risk_accepted_by,
+        "risk_accepted_at": _dt(finding.risk_accepted_at), "risk_valid_until": _dt(finding.risk_valid_until),
+        "risk_expired": bool(finding.risk_valid_until and finding.risk_valid_until < datetime.now(timezone.utc)) if finding.status == "accepted_risk" else False,
+        "assignee": finding.assignee, "ticket_url": finding.ticket_url, "ticket_ref": finding.ticket_ref,
+        **_finding_sla(finding),
         "first_seen": _dt(finding.first_seen), "last_seen": _dt(finding.last_seen),
     }
 
@@ -981,6 +1017,13 @@ def network_scope_report(scope_id: int, request: Request, db: Session = Depends(
     return {"scope": {"id": scope.id, "cidr": scope.cidr, "targets": scope.targets or [], "description": scope.description, "authorization_reference": scope.authorization_reference, "approved_by": scope.approved_by, "status": scope.status}, "inventory": inventory, "assessments": [{"id": a.id, "target": a.target, "status": a.status, "summary": a.summary or {}, "created_at": _dt(a.created_at), "finished_at": _dt(a.finished_at)} for a in assessments], "snapshots": [{"id": x.id, "assessment_id": x.assessment_id, "summary": x.summary or {}, "inventory": x.inventory or [], "vendor_audit": x.vendor_audit or [], "snmp_audit": x.snmp_audit or {}, "created_at": _dt(x.created_at)} for x in snapshots]}
 
 
+def _network_cve_dict(c: NetworkDeviceCve) -> dict:
+    return {"id": c.id, "cve_id": c.cve_id, "product": c.product, "version": c.version, "port": c.port,
+            "service_name": c.service_name, "severity": c.severity, "cvss_score": c.cvss_score, "epss_score": c.epss_score,
+            "is_kev": c.is_kev, "exploit_available": c.exploit_available, "title": c.title, "matched_cpe": c.matched_cpe,
+            "status": c.status, "last_seen": _dt(c.last_seen)}
+
+
 def _device_snmp_dict(row: NetworkDeviceSnmp | None) -> dict | None:
     if not row:
         return None
@@ -992,6 +1035,57 @@ def _device_snmp_dict(row: NetworkDeviceSnmp | None) -> dict | None:
             "vendor_mib_truncated": resources.get("_vendor_mib_truncated", False),
             "resources": {key: value for key, value in resources.items() if not key.startswith("_vendor_")},
             "errors": row.errors or [], "collected_at": _dt(row.collected_at)}
+
+
+@app.post("/api/v1/network/threat-hunt/correlate")
+def network_threat_hunt_correlate(request: Request, scope_id: int | None = None, db: Session = Depends(get_db)):
+    """Map network-device service versions to Threat Hunt CVEs (synchronous)."""
+    if _principal(request).get("role") not in {"admin", "network_operator"}:
+        raise HTTPException(403, "Network Threat Hunt correlation requires the Network Operator or Admin role")
+    if scope_id is not None and not db.get(NetworkScope, scope_id):
+        raise HTTPException(404, "Network scope not found")
+    from .services.network_cve import correlate_network_devices
+    result = correlate_network_devices(db, scope_id=scope_id)
+    db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="network_threat_hunt_correlated", resource_type="network_scope" if scope_id else "workspace", resource_id=str(scope_id or ""), details=result))
+    db.commit()
+    return result
+
+
+@app.get("/api/v1/network/threat-hunt")
+def network_threat_hunt(scope_id: int | None = None, db: Session = Depends(get_db)):
+    """Per-device Threat Hunt exposure derived from Nmap service versions."""
+    dstmt = select(NetworkDevice)
+    if scope_id is not None:
+        dstmt = dstmt.where(NetworkDevice.scope_id == scope_id)
+    devices = db.scalars(dstmt.order_by(NetworkDevice.ip_address)).all()
+    out = []
+    totals = {"devices": 0, "devices_with_cves": 0, "unique_cves": set(), "kev": 0, "exploit": 0, "critical": 0, "high": 0}
+    for d in devices:
+        cves = db.scalars(select(NetworkDeviceCve).where(NetworkDeviceCve.device_id == d.id).order_by(desc(NetworkDeviceCve.is_kev), desc(NetworkDeviceCve.cvss_score))).all()
+        totals["devices"] += 1
+        if cves:
+            totals["devices_with_cves"] += 1
+        sev: dict[str, int] = {}
+        for c in cves:
+            sev[c.severity] = sev.get(c.severity, 0) + 1
+            totals["unique_cves"].add(c.cve_id)
+            if c.is_kev: totals["kev"] += 1
+            if c.exploit_available: totals["exploit"] += 1
+            if c.severity == "critical": totals["critical"] += 1
+            if c.severity == "high": totals["high"] += 1
+        out.append({
+            "device_id": d.id, "ip_address": d.ip_address, "hostname": d.hostname, "vendor": d.vendor,
+            "cve_count": len(cves), "unique_cves": len({c.cve_id for c in cves}), "severity": sev,
+            "kev": sum(1 for c in cves if c.is_kev), "exploit": sum(1 for c in cves if c.exploit_available),
+            "max_cvss": max((c.cvss_score or 0 for c in cves), default=0),
+            "items": [_network_cve_dict(c) for c in cves[:200]],
+        })
+    return {
+        "summary": {"devices": totals["devices"], "devices_with_cves": totals["devices_with_cves"],
+                    "unique_cves": len(totals["unique_cves"]), "kev": totals["kev"], "exploit_available": totals["exploit"],
+                    "critical": totals["critical"], "high": totals["high"]},
+        "devices": out,
+    }
 
 
 @app.post("/api/v1/network/snmp-audits", status_code=202)
@@ -1075,7 +1169,8 @@ def get_network_device(device_id: int, request: Request, db: Session = Depends(g
             "vendor": device.vendor, "os_name": device.os_name, "status": device.status, "description": description,
             "last_seen": _dt(device.last_seen),
             "services": [{"port": x.port, "protocol": x.protocol, "service_name": x.service_name, "product": x.product, "version": x.version, "state": x.state, "observed_at": _dt(x.observed_at)} for x in services],
-            "snmp": _device_snmp_dict(snmp_row)}
+            "snmp": _device_snmp_dict(snmp_row),
+            "cves": [_network_cve_dict(c) for c in db.scalars(select(NetworkDeviceCve).where(NetworkDeviceCve.device_id == device.id).order_by(desc(NetworkDeviceCve.is_kev), desc(NetworkDeviceCve.cvss_score))).all()]}
 
 
 @app.get("/api/v1/network/inventory")
@@ -1504,32 +1599,69 @@ def _sslscan_summary(output: str, hostname: str = "") -> dict:
             "certificate_key": value(r"(?:Public Key Algorithm|RSA Key Strength|Public Key)\s*:\s*(.+)")}
 
 
+def _tls_details_from_cert(cert: TlsCertificate) -> dict | None:
+    """Shape a TlsCertificate (from the TLS inventory probe) like an SSLScan summary."""
+    if not cert or cert.status == "error":
+        return None
+    return {
+        "protocols": [cert.tls_version] if cert.tls_version else [],
+        "certificate_subject": cert.subject_cn or None,
+        "certificate_issuer": cert.issuer or None,
+        "certificate_valid_from": _dt(cert.not_before),
+        "certificate_valid_until": _dt(cert.not_after),
+        "certificate_signature": None,
+        "certificate_key": None,
+        "certificate_self_signed": bool(cert.self_signed),
+        "source": f"TLS probe · {_dt(cert.collected_at)}",
+    }
+
+
+def _probe_certs_by_host(db: Session, hosts: list[str]) -> dict[str, TlsCertificate]:
+    """Latest non-error TLS probe row per host (lowercased), preferring port 443."""
+    wanted = {h.lower() for h in hosts if h}
+    if not wanted:
+        return {}
+    rows = db.scalars(select(TlsCertificate).where(func.lower(TlsCertificate.host).in_(wanted))
+                      .order_by(TlsCertificate.collected_at.asc())).all()
+    out: dict[str, TlsCertificate] = {}
+    for r in rows:
+        if r.status == "error":
+            continue
+        key = (r.host or "").lower()
+        prev = out.get(key)
+        # Prefer 443; otherwise the most recent wins (rows are ascending by time).
+        if prev is None or r.port == 443 or prev.port != 443:
+            out[key] = r
+    return out
+
+
 def _asset_tls_summary(db: Session, asset: Asset) -> dict:
     empty = {"protocols": [], "certificate_subject": None, "certificate_issuer": None,
              "certificate_valid_from": None, "certificate_valid_until": None,
              "certificate_signature": None, "certificate_key": None,
              "certificate_self_signed": None, "source": None}
     group_ids = db.scalars(select(AssetGroupMembership.group_id).where(AssetGroupMembership.asset_id == asset.id)).all()
-    if not group_ids:
-        return empty
-    artifacts = db.scalars(select(ScanArtifact).join(ScanJob, ScanJob.id == ScanArtifact.job_id)
-                           .where(ScanJob.group_id.in_(group_ids), ScanArtifact.tool_name.ilike("%sslscan%"))
-                           .order_by(desc(ScanArtifact.created_at)).limit(50)).all()
-    host_marker = re.compile(rf"(?<![\w.-]){re.escape(asset.value)}(?![\w.-])", re.I)
-    for artifact in artifacts:
-        try:
-            output = gzip.decompress(artifact.content_gzip).decode("utf-8", errors="replace")
-        except Exception:
-            continue
-        artifact_target = (artifact.target or "").lower()
-        target_matches = artifact_target == asset.value.lower() or artifact_target.startswith(asset.value.lower() + ":")
-        if not target_matches and not host_marker.search(output):
-            continue
-        details = _sslscan_summary(output, asset.value if host_marker.search(output) else "")
-        if any(value for key, value in details.items() if key not in {"certificate_self_signed", "source"}) or details.get("certificate_self_signed") is not None:
-            details["source"] = f"SSLScan · {artifact.created_at.isoformat()}"
-            return details
-    return empty
+    if group_ids:
+        artifacts = db.scalars(select(ScanArtifact).join(ScanJob, ScanJob.id == ScanArtifact.job_id)
+                               .where(ScanJob.group_id.in_(group_ids), ScanArtifact.tool_name.ilike("%sslscan%"))
+                               .order_by(desc(ScanArtifact.created_at)).limit(50)).all()
+        host_marker = re.compile(rf"(?<![\w.-]){re.escape(asset.value)}(?![\w.-])", re.I)
+        for artifact in artifacts:
+            try:
+                output = gzip.decompress(artifact.content_gzip).decode("utf-8", errors="replace")
+            except Exception:
+                continue
+            artifact_target = (artifact.target or "").lower()
+            target_matches = artifact_target == asset.value.lower() or artifact_target.startswith(asset.value.lower() + ":")
+            if not target_matches and not host_marker.search(output):
+                continue
+            details = _sslscan_summary(output, asset.value if host_marker.search(output) else "")
+            if any(value for key, value in details.items() if key not in {"certificate_self_signed", "source"}) or details.get("certificate_self_signed") is not None:
+                details["source"] = f"SSLScan · {artifact.created_at.isoformat()}"
+                return details
+    # Fall back to the TLS inventory probe (tls_certificates) when no SSLScan evidence exists.
+    probe = _probe_certs_by_host(db, [asset.value]).get(asset.value.lower())
+    return _tls_details_from_cert(probe) or empty
 
 
 def _asset_cdn_fingerprints(db: Session, asset: Asset, technologies: list[Technology]) -> list[str]:
@@ -1634,6 +1766,18 @@ def asset_group_report(group_id: int, request: Request, db: Session = Depends(ge
                     parsed_tls = _sslscan_summary(output, asset.value)
                     if any(parsed_tls.values()):
                         tls_details_by_asset[asset.id] = parsed_tls
+    # Fall back to the TLS inventory probe (tls_certificates) for hosts without SSLScan evidence.
+    probe_certs = _probe_certs_by_host(db, [a.value for a in assets])
+    for asset in assets:
+        cert = probe_certs.get(asset.value.lower())
+        if not cert:
+            continue
+        tls_hosts.add(asset.id)
+        tls_evidence.setdefault(asset.id, f"TLS certificate collected · {cert.status}")
+        if asset.id not in tls_details_by_asset:
+            details = _tls_details_from_cert(cert)
+            if details:
+                tls_details_by_asset[asset.id] = details
     tech_names: dict[str, str] = {}
     for t in technologies:
         key = _technology_key(t.product) if t.product else ""
@@ -2059,8 +2203,21 @@ def get_scan_artifact(job_id: int, artifact_id: int, request: Request, db: Sessi
     })
 
 
+def _expire_risk_acceptances(db: Session) -> int:
+    """Reopen findings whose time-bounded risk acceptance has lapsed."""
+    now = datetime.now(timezone.utc)
+    expired = db.scalars(select(Finding).where(Finding.status == "accepted_risk", Finding.risk_valid_until.is_not(None), Finding.risk_valid_until < now)).all()
+    for f in expired:
+        f.status = "reopened"
+        db.add(ActivityLog(actor="system", action="risk_acceptance_expired", resource_type="finding", resource_id=str(f.id), details={"was_accepted_by": f.risk_accepted_by, "expired_at": _dt(f.risk_valid_until)}))
+    if expired:
+        db.commit()
+    return len(expired)
+
+
 @app.get("/api/v1/findings")
 def list_findings(q: str = "", severity: str = "", status: str = "", db: Session = Depends(get_db)):
+    _expire_risk_acceptances(db)
     stmt = select(Finding)
     if q: stmt = stmt.where(Finding.title.ilike(f"%{q}%"))
     if severity: stmt = stmt.where(Finding.severity == severity)
@@ -2078,11 +2235,40 @@ def get_finding(finding_id: int, db: Session = Depends(get_db)):
 
 
 @app.patch("/api/v1/findings/{finding_id}")
-def update_finding(finding_id: int, payload: FindingUpdate, db: Session = Depends(get_db)):
+def update_finding(finding_id: int, payload: FindingUpdate, request: Request, db: Session = Depends(get_db)):
     row = db.get(Finding, finding_id)
     if not row: raise HTTPException(404, "Finding not found")
+    actor = _principal(request).get("username", "operator")
+    details = {"status": payload.status}
+    if payload.status == "accepted_risk":
+        if not (payload.risk_reason or "").strip():
+            raise HTTPException(422, "A justification is required to accept this risk")
+        valid_until = None
+        if payload.risk_valid_until:
+            try:
+                raw = payload.risk_valid_until.strip()
+                valid_until = datetime.fromisoformat(raw if "T" in raw else raw + "T23:59:59+00:00")
+                if valid_until.tzinfo is None:
+                    valid_until = valid_until.replace(tzinfo=timezone.utc)
+            except ValueError:
+                raise HTTPException(422, "risk_valid_until must be an ISO date (YYYY-MM-DD)")
+            if valid_until <= datetime.now(timezone.utc):
+                raise HTTPException(422, "The acceptance expiry must be in the future")
+        row.risk_reason = payload.risk_reason.strip()
+        row.risk_accepted_by = actor
+        row.risk_accepted_at = datetime.now(timezone.utc)
+        row.risk_valid_until = valid_until
+        details.update({"reason": row.risk_reason, "valid_until": _dt(valid_until), "accepted_by": actor})
+    else:
+        # Leaving accepted_risk clears the acceptance metadata.
+        if row.status == "accepted_risk":
+            row.risk_reason = ""; row.risk_accepted_by = ""; row.risk_accepted_at = None; row.risk_valid_until = None
+    if payload.status == "resolved" and row.resolved_at is None:
+        row.resolved_at = datetime.now(timezone.utc)
+    elif payload.status not in ("resolved",):
+        row.resolved_at = None
     row.status = payload.status
-    db.add(ActivityLog(actor="operator", action="finding_status_changed", resource_type="finding", resource_id=str(row.id), details={"status": payload.status}))
+    db.add(ActivityLog(actor=actor, action="finding_status_changed", resource_type="finding", resource_id=str(row.id), details=details))
     db.commit()
     return _finding_dict(db, row)
 
@@ -2110,6 +2296,623 @@ def rebuild_vulnerabilities(request: Request, group_id: int | None = None, db: S
     db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="vulnerabilities_rebuilt", resource_type="asset_group" if group_id else "workspace", resource_id=str(group_id or ""), details={k: v for k, v in result.items() if k != "products"}))
     db.commit()
     return result
+
+
+class NotificationChannelIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    channel_type: Literal["webhook", "slack", "email"] = "webhook"
+    target: str = Field(default="", max_length=2000)
+    events: list[str] = Field(default_factory=list)
+    config: dict = Field(default_factory=dict)
+    enabled: bool = True
+
+
+def _channel_dict(c: NotificationChannel) -> dict:
+    cfg = dict(c.config or {})
+    if cfg.get("smtp_password"):
+        cfg["smtp_password"] = "***set***"  # never expose stored secret
+    return {
+        "id": c.id, "name": c.name, "channel_type": c.channel_type, "target": c.target,
+        "events": c.events or [], "config": cfg, "enabled": c.enabled,
+        "last_used_at": _dt(c.last_used_at), "last_status": c.last_status,
+    }
+
+
+@app.get("/api/v1/notifications/events")
+def notification_events():
+    from .services.notifications import EVENT_LABELS
+    return [{"key": k, "label": v} for k, v in EVENT_LABELS.items() if k != "test"]
+
+
+@app.get("/api/v1/notifications/channels")
+def list_notification_channels(request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") != "admin":
+        raise HTTPException(403, "Notification settings require the Admin role")
+    rows = db.scalars(select(NotificationChannel).order_by(NotificationChannel.id)).all()
+    return [_channel_dict(c) for c in rows]
+
+
+@app.post("/api/v1/notifications/channels", status_code=201)
+def create_notification_channel(payload: NotificationChannelIn, request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") != "admin":
+        raise HTTPException(403, "Notification settings require the Admin role")
+    c = NotificationChannel(
+        name=payload.name, channel_type=payload.channel_type, target=payload.target.strip(),
+        events=payload.events, config=payload.config, enabled=payload.enabled,
+    )
+    db.add(c)
+    db.add(ActivityLog(actor=_principal(request).get("username", "admin"), action="notification_channel_created", resource_type="notification_channel", resource_id="", details={"name": c.name, "type": c.channel_type}))
+    db.commit()
+    return _channel_dict(c)
+
+
+@app.put("/api/v1/notifications/channels/{channel_id}")
+def update_notification_channel(channel_id: int, payload: NotificationChannelIn, request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") != "admin":
+        raise HTTPException(403, "Notification settings require the Admin role")
+    c = db.get(NotificationChannel, channel_id)
+    if not c:
+        raise HTTPException(404, "Channel not found")
+    new_cfg = dict(payload.config or {})
+    # Preserve the stored SMTP password when the client sends the masked/empty value.
+    if new_cfg.get("smtp_password") in (None, "", "***set***"):
+        if (c.config or {}).get("smtp_password"):
+            new_cfg["smtp_password"] = c.config["smtp_password"]
+        else:
+            new_cfg.pop("smtp_password", None)
+    c.name = payload.name
+    c.channel_type = payload.channel_type
+    c.target = payload.target.strip()
+    c.events = payload.events
+    c.config = new_cfg
+    c.enabled = payload.enabled
+    db.commit()
+    return _channel_dict(c)
+
+
+@app.delete("/api/v1/notifications/channels/{channel_id}", status_code=204)
+def delete_notification_channel(channel_id: int, request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") != "admin":
+        raise HTTPException(403, "Notification settings require the Admin role")
+    c = db.get(NotificationChannel, channel_id)
+    if c:
+        db.delete(c)
+        db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/api/v1/notifications/channels/{channel_id}/test")
+def test_notification_channel(channel_id: int, request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") != "admin":
+        raise HTTPException(403, "Notification settings require the Admin role")
+    c = db.get(NotificationChannel, channel_id)
+    if not c:
+        raise HTTPException(404, "Channel not found")
+    from .services.notifications import send_test
+    ok, detail = send_test(db, c)
+    return {"ok": ok, "detail": detail}
+
+
+@app.get("/api/v1/notifications/logs")
+def list_notification_logs(request: Request, limit: int = 100, db: Session = Depends(get_db)):
+    if _principal(request).get("role") != "admin":
+        raise HTTPException(403, "Notification settings require the Admin role")
+    rows = db.scalars(select(NotificationLog).order_by(desc(NotificationLog.created_at)).limit(min(limit, 500))).all()
+    return [
+        {"id": r.id, "channel_name": r.channel_name, "event_type": r.event_type,
+         "title": r.title, "status": r.status, "detail": r.detail, "created_at": _dt(r.created_at)}
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/cve-replay")
+def cve_replay_run(request: Request, db: Session = Depends(get_db)):
+    """Re-correlate existing inventory with the catalogue to surface newly-published CVEs."""
+    if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
+        raise HTTPException(403, "CVE replay requires the Analyst, Network Operator or Admin role")
+    from .services.cve_replay import replay_cve_matches
+    result = replay_cve_matches(db)
+    run = CveReplayRun(
+        triggered_by=_principal(request).get("username", "operator"),
+        summary=result["summary"],
+        new_cves=result["new_cves"][:500],
+    )
+    db.add(run)
+    db.add(ActivityLog(actor=run.triggered_by, action="cve_replay", resource_type="workspace", resource_id="", details=result["summary"]))
+    db.commit()
+    _dispatch_replay_alerts(db, result)
+    return result
+
+
+def _dispatch_replay_alerts(db: Session, result: dict) -> None:
+    """Fire KEV / critical-CVE notifications for a replay result (best-effort)."""
+    try:
+        from .services.notifications import dispatch_event
+        summary = result.get("summary", {})
+        new = result.get("new_cves", [])
+        kev_items = [x for x in new if x.get("is_kev")]
+        if kev_items:
+            dispatch_event(db, "new_kev", f"{len(kev_items)} new CISA KEV CVE(s) on your inventory",
+                           f"Replay found {summary.get('new_unique_cves', 0)} new CVEs; {len(kev_items)} are CISA KEV.", kev_items)
+        crit_items = [x for x in new if x.get("severity") == "critical" and not x.get("is_kev")]
+        if crit_items:
+            dispatch_event(db, "new_critical_cve", f"{len(crit_items)} new critical CVE(s) on your inventory",
+                           f"Replay found {len(crit_items)} new critical-severity CVEs on known assets.", crit_items)
+    except Exception:
+        pass
+
+
+@app.get("/api/v1/cve-replay")
+def cve_replay_latest(db: Session = Depends(get_db)):
+    """Latest replay result (so the UI shows new CVEs without re-running)."""
+    run = db.scalar(select(CveReplayRun).order_by(desc(CveReplayRun.ran_at)).limit(1))
+    if not run:
+        return {"summary": None, "new_cves": [], "last_runs": []}
+    recent = db.scalars(select(CveReplayRun).order_by(desc(CveReplayRun.ran_at)).limit(10)).all()
+    return {
+        "summary": run.summary,
+        "new_cves": run.new_cves or [],
+        "last_runs": [
+            {"id": r.id, "ran_at": _dt(r.ran_at), "triggered_by": r.triggered_by,
+             "new_matches": (r.summary or {}).get("new_matches", 0),
+             "new_unique_cves": (r.summary or {}).get("new_unique_cves", 0),
+             "new_kev": (r.summary or {}).get("new_kev", 0)}
+            for r in recent
+        ],
+    }
+
+
+@app.get("/api/v1/prioritization")
+def prioritization(limit: int = 200, db: Session = Depends(get_db)):
+    """Unified 'Fix these first' ranking of affected assets by computed risk score."""
+    from .services.risk_scoring import compute_prioritization
+    return compute_prioritization(db, limit=limit)
+
+
+@app.get("/api/v1/coverage")
+def coverage_dashboard(db: Session = Depends(get_db)):
+    """Scan/assessment coverage across web asset groups and network scopes."""
+    from .services.coverage import compute_coverage
+    return compute_coverage(db)
+
+
+@app.get("/api/v1/sla")
+def sla_dashboard(db: Session = Depends(get_db)):
+    """Remediation SLA posture across open findings."""
+    _expire_risk_acceptances(db)
+    open_findings = db.scalars(select(Finding).where(Finding.status.not_in(tuple(_CLOSED_STATUSES)))).all()
+    by_sev: dict[str, dict] = {}
+    overdue = due_soon = within = 0
+    overdue_items = []
+    for f in open_findings:
+        sla = _finding_sla(f)
+        sev = f.severity
+        d = by_sev.setdefault(sev, {"total": 0, "overdue": 0})
+        d["total"] += 1
+        if sla["overdue"]:
+            overdue += 1
+            d["overdue"] += 1
+            overdue_items.append({"id": f.id, "title": f.title, "severity": sev, "assignee": f.assignee,
+                                  "age_days": sla["age_days"], "due_at": sla["due_at"], "ticket_url": f.ticket_url})
+        elif sla["days_remaining"] is not None and sla["days_remaining"] <= 3:
+            due_soon += 1
+        elif sla["sla_days"]:
+            within += 1
+    resolved = db.scalars(select(Finding).where(Finding.status == "resolved", Finding.resolved_at.is_not(None))).all()
+    ttr = [((_aware_dt(f.resolved_at) - _aware_dt(f.first_seen)).days) for f in resolved if f.resolved_at and f.first_seen]
+    mttr = round(sum(ttr) / len(ttr), 1) if ttr else None
+    overdue_items.sort(key=lambda x: x["age_days"], reverse=True)
+    return {
+        "sla_days": SLA_DAYS,
+        "summary": {"open": len(open_findings), "overdue": overdue, "due_soon": due_soon,
+                    "within_sla": within, "mttr_days": mttr, "resolved_count": len(resolved)},
+        "by_severity": by_sev,
+        "overdue_items": overdue_items[:100],
+    }
+
+
+class AssignIn(BaseModel):
+    assignee: str = Field(default="", max_length=80)
+
+
+@app.patch("/api/v1/findings/{finding_id}/assign")
+def assign_finding(finding_id: int, payload: AssignIn, request: Request, db: Session = Depends(get_db)):
+    row = db.get(Finding, finding_id)
+    if not row:
+        raise HTTPException(404, "Finding not found")
+    row.assignee = payload.assignee.strip()
+    db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="finding_assigned", resource_type="finding", resource_id=str(row.id), details={"assignee": row.assignee}))
+    db.commit()
+    return _finding_dict(db, row)
+
+
+class TicketIntegrationIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    provider: Literal["webhook", "github", "jira"] = "webhook"
+    config: dict = Field(default_factory=dict)
+    enabled: bool = True
+
+
+def _integration_dict(i: TicketIntegration) -> dict:
+    cfg = dict(i.config or {})
+    if cfg.get("token"):
+        cfg["token"] = "***set***"
+    return {"id": i.id, "name": i.name, "provider": i.provider, "config": cfg,
+            "enabled": i.enabled, "last_status": i.last_status}
+
+
+@app.get("/api/v1/ticketing/integrations")
+def list_ticket_integrations(request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") != "admin":
+        raise HTTPException(403, "Ticketing settings require the Admin role")
+    return [_integration_dict(i) for i in db.scalars(select(TicketIntegration).order_by(TicketIntegration.id)).all()]
+
+
+@app.post("/api/v1/ticketing/integrations", status_code=201)
+def create_ticket_integration(payload: TicketIntegrationIn, request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") != "admin":
+        raise HTTPException(403, "Ticketing settings require the Admin role")
+    i = TicketIntegration(name=payload.name, provider=payload.provider, config=payload.config, enabled=payload.enabled)
+    db.add(i)
+    db.commit()
+    return _integration_dict(i)
+
+
+@app.put("/api/v1/ticketing/integrations/{integration_id}")
+def update_ticket_integration(integration_id: int, payload: TicketIntegrationIn, request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") != "admin":
+        raise HTTPException(403, "Ticketing settings require the Admin role")
+    i = db.get(TicketIntegration, integration_id)
+    if not i:
+        raise HTTPException(404, "Integration not found")
+    cfg = dict(payload.config or {})
+    if cfg.get("token") in (None, "", "***set***") and (i.config or {}).get("token"):
+        cfg["token"] = i.config["token"]
+    i.name, i.provider, i.config, i.enabled = payload.name, payload.provider, cfg, payload.enabled
+    db.commit()
+    return _integration_dict(i)
+
+
+@app.delete("/api/v1/ticketing/integrations/{integration_id}", status_code=204)
+def delete_ticket_integration(integration_id: int, request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") != "admin":
+        raise HTTPException(403, "Ticketing settings require the Admin role")
+    i = db.get(TicketIntegration, integration_id)
+    if i:
+        db.delete(i)
+        db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/api/v1/findings/{finding_id}/ticket")
+def push_finding_ticket(finding_id: int, request: Request, integration_id: int | None = None, db: Session = Depends(get_db)):
+    if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
+        raise HTTPException(403, "Creating tickets requires the Analyst, Network Operator or Admin role")
+    row = db.get(Finding, finding_id)
+    if not row:
+        raise HTTPException(404, "Finding not found")
+    integration = db.get(TicketIntegration, integration_id) if integration_id else \
+        db.scalar(select(TicketIntegration).where(TicketIntegration.enabled.is_(True)).order_by(TicketIntegration.id))
+    if not integration:
+        raise HTTPException(422, "No enabled ticketing integration is configured")
+    from .services.ticketing import create_ticket
+    result = create_ticket(integration, _finding_dict(db, row))
+    integration.last_status = ("ok: " if result["ok"] else "error: ") + str(result.get("detail", ""))[:200]
+    if result["ok"]:
+        row.ticket_url = result.get("url", "")
+        row.ticket_ref = result.get("ref", "")
+        db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="finding_ticketed", resource_type="finding", resource_id=str(row.id), details={"provider": integration.provider, "ref": row.ticket_ref, "url": row.ticket_url}))
+    db.commit()
+    if not result["ok"]:
+        raise HTTPException(502, f"Ticket creation failed: {result.get('detail')}")
+    return _finding_dict(db, row)
+
+
+def _aware_dt(dt):
+    """Coerce a possibly naive datetime to UTC-aware for safe comparison."""
+    if dt is not None and dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _tls_dict(c: TlsCertificate) -> dict:
+    now = datetime.now(timezone.utc)
+    days = None
+    if c.not_after:
+        days = (_aware_dt(c.not_after) - now).days
+    return {
+        "id": c.id, "host": c.host, "port": c.port, "subject_cn": c.subject_cn,
+        "issuer": c.issuer, "san": c.san or [], "not_after": _dt(c.not_after),
+        "days_to_expiry": days, "self_signed": c.self_signed, "hostname_match": c.hostname_match,
+        "tls_version": c.tls_version, "status": c.status, "error": (c.error or "")[:200],
+        "collected_at": _dt(c.collected_at),
+    }
+
+
+@app.post("/api/v1/tls/collect")
+def tls_collect(request: Request, group_id: int | None = None, db: Session = Depends(get_db)):
+    if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
+        raise HTTPException(403, "TLS collection requires the Analyst, Network Operator or Admin role")
+    from .services.tls_dns import collect_tls
+    asset_ids = None
+    if group_id is not None:
+        asset_ids = db.scalars(select(AssetGroupMembership.asset_id).where(AssetGroupMembership.group_id == group_id)).all()
+    result = collect_tls(db, asset_ids=asset_ids)
+    db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="tls_collected", resource_type="asset_group" if group_id else "workspace", resource_id=str(group_id or ""), details=result))
+    db.commit()
+    return result
+
+
+@app.get("/api/v1/tls")
+def tls_inventory(db: Session = Depends(get_db)):
+    rows = db.scalars(select(TlsCertificate).order_by(TlsCertificate.host)).all()
+    order = {"expired": 0, "expiring": 1, "error": 2, "valid": 3}
+    rows = sorted(rows, key=lambda r: order.get(r.status, 9))
+    summary = {
+        "total": len(rows),
+        "expired": sum(1 for r in rows if r.status == "expired"),
+        "expiring": sum(1 for r in rows if r.status == "expiring"),
+        "self_signed": sum(1 for r in rows if r.self_signed),
+        "mismatch": sum(1 for r in rows if not r.hostname_match and r.status not in ("error",)),
+        "errors": sum(1 for r in rows if r.status == "error"),
+    }
+    return {"summary": summary, "certificates": [_tls_dict(r) for r in rows]}
+
+
+@app.post("/api/v1/dns/collect")
+def dns_collect(request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
+        raise HTTPException(403, "DNS collection requires the Analyst, Network Operator or Admin role")
+    from .services.tls_dns import collect_dns
+    result = collect_dns(db)
+    db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="dns_collected", resource_type="workspace", resource_id="", details=result))
+    db.commit()
+    return result
+
+
+@app.get("/api/v1/dns")
+def dns_inventory(db: Session = Depends(get_db)):
+    rows = db.scalars(select(DnsRecord).order_by(DnsRecord.host)).all()
+    hosts: dict[str, dict] = {}
+    for r in rows:
+        h = hosts.setdefault(r.host, {"host": r.host, "resolved": False, "records": [], "collected_at": _dt(r.collected_at)})
+        if r.resolved and r.value:
+            h["resolved"] = True
+            h["records"].append({"type": r.record_type, "value": r.value})
+    out = list(hosts.values())
+    return {
+        "summary": {"hosts": len(out), "resolved": sum(1 for h in out if h["resolved"]),
+                    "dangling": sum(1 for h in out if not h["resolved"])},
+        "hosts": out,
+    }
+
+
+@app.post("/api/v1/dns/discover")
+def dns_discover(domain: str, request: Request, db: Session = Depends(get_db)):
+    """Certificate-transparency subdomain discovery via crt.sh (external lookup)."""
+    if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
+        raise HTTPException(403, "Discovery requires the Analyst, Network Operator or Admin role")
+    from .services.tls_dns import discover_crtsh
+    result = discover_crtsh(domain)
+    known = set(db.scalars(select(Asset.value)).all())
+    result["new"] = [s for s in result["subdomains"] if s not in known]
+    db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="ct_discovery", resource_type="domain", resource_id=domain, details={"found": len(result["subdomains"]), "new": len(result["new"])}))
+    db.commit()
+    return result
+
+
+@app.get("/api/v1/network/drift")
+def network_drift(scope_id: int | None = None, limit: int = 40, db: Session = Depends(get_db)):
+    """Timeline of service/device drift between consecutive network snapshots."""
+    stmt = select(NetworkSnapshot)
+    if scope_id is not None:
+        stmt = stmt.where(NetworkSnapshot.scope_id == scope_id)
+    snaps = db.scalars(stmt.order_by(NetworkSnapshot.scope_id, NetworkSnapshot.created_at)).all()
+    by_scope: dict[int, list] = {}
+    for s in snaps:
+        by_scope.setdefault(s.scope_id, []).append(s)
+    events = []
+    for sid, lst in by_scope.items():
+        for prev, cur in zip(lst, lst[1:]):
+            b = _snapshot_devices(prev)
+            t = _snapshot_devices(cur)
+            new_dev = sorted(set(t) - set(b))
+            gone_dev = sorted(set(b) - set(t))
+            svc_added = svc_removed = 0
+            svc_detail = []
+            for ip in set(b) & set(t):
+                bs = {f"{x.get('port')}/{x.get('protocol')}" for x in (b[ip].get("services") or [])}
+                ts = {f"{x.get('port')}/{x.get('protocol')}" for x in (t[ip].get("services") or [])}
+                add = sorted(ts - bs)
+                rem = sorted(bs - ts)
+                svc_added += len(add)
+                svc_removed += len(rem)
+                for p in add:
+                    svc_detail.append({"ip_address": ip, "change": "opened", "service": p})
+                for p in rem:
+                    svc_detail.append({"ip_address": ip, "change": "closed", "service": p})
+            if new_dev or gone_dev or svc_added or svc_removed:
+                events.append({
+                    "scope_id": sid, "at": _dt(cur.created_at),
+                    "base_snapshot": prev.id, "snapshot": cur.id,
+                    "new_devices": new_dev, "removed_devices": gone_dev,
+                    "services_opened": svc_added, "services_closed": svc_removed,
+                    "service_changes": svc_detail[:60],
+                })
+    events.sort(key=lambda e: e["at"] or "", reverse=True)
+    summary = {
+        "events": len(events),
+        "services_opened": sum(e["services_opened"] for e in events),
+        "services_closed": sum(e["services_closed"] for e in events),
+        "devices_added": sum(len(e["new_devices"]) for e in events),
+    }
+    return {"summary": summary, "events": events[:limit]}
+
+
+@app.get("/api/v1/scan-health")
+def scan_health(db: Session = Depends(get_db)):
+    """Operational health of scan jobs, schedules and intelligence feeds."""
+    now = datetime.now(timezone.utc)
+    w7, w30 = now - timedelta(days=7), now - timedelta(days=30)
+
+    def _counts(since):
+        rows = db.execute(
+            select(ScanJob.status, func.count(ScanJob.id))
+            .where(ScanJob.created_at >= since)
+            .group_by(ScanJob.status)
+        ).all()
+        d = {s: c for s, c in rows}
+        total = sum(d.values())
+        done = d.get("completed", 0) + d.get("succeeded", 0)
+        failed = d.get("failed", 0) + d.get("error", 0) + d.get("cancelled", 0)
+        return {"total": total, "by_status": d, "completed": done, "failed": failed,
+                "success_rate": round(100 * done / total) if total else None}
+
+    running = db.scalars(select(ScanJob).where(ScanJob.status == "running").order_by(desc(ScanJob.started_at))).all()
+    stuck = [j for j in running if j.started_at and _aware_dt(j.started_at) < now - timedelta(hours=3)]
+    recent_failures = db.scalars(
+        select(ScanJob).where(ScanJob.status.in_(("failed", "error"))).order_by(desc(ScanJob.created_at)).limit(10)
+    ).all()
+
+    schedules = db.scalars(select(ScanSchedule)).all()
+    overdue = [s for s in schedules if s.enabled and s.next_run_at and _aware_dt(s.next_run_at) < now - timedelta(minutes=30)]
+
+    sources = db.scalars(select(IntelSource)).all()
+    source_rows = []
+    stale_sources = 0
+    for s in sources:
+        last = _aware_dt(s.last_success_at) if s.last_success_at else None
+        is_stale = s.enabled and (not last or last < now - timedelta(days=2))
+        if is_stale:
+            stale_sources += 1
+        source_rows.append({
+            "key": s.key, "name": s.name, "enabled": s.enabled, "status": s.status,
+            "last_success_at": _dt(s.last_success_at), "stale": is_stale,
+            "records_added": s.records_added, "error_message": (s.error_message or "")[:200],
+        })
+
+    last_replay = db.scalar(select(CveReplayRun).order_by(desc(CveReplayRun.ran_at)).limit(1))
+    return {
+        "generated_at": now.isoformat(),
+        "jobs_7d": _counts(w7), "jobs_30d": _counts(w30),
+        "running": [{"id": j.id, "job_type": j.job_type, "tool_name": j.tool_name, "target": j.target, "started_at": _dt(j.started_at)} for j in running],
+        "stuck": [{"id": j.id, "job_type": j.job_type, "target": j.target, "started_at": _dt(j.started_at)} for j in stuck],
+        "recent_failures": [{"id": j.id, "job_type": j.job_type, "target": j.target, "error_message": (j.error_message or "")[:300], "created_at": _dt(j.created_at)} for j in recent_failures],
+        "schedules": {"total": len(schedules), "enabled": sum(1 for s in schedules if s.enabled), "overdue": len(overdue),
+                      "overdue_list": [{"id": s.id, "name": s.name, "next_run_at": _dt(s.next_run_at)} for s in overdue]},
+        "sources": {"total": len(sources), "stale": stale_sources, "list": source_rows},
+        "last_replay_at": _dt(last_replay.ran_at) if last_replay else None,
+    }
+
+
+@app.get("/api/v1/registry")
+def object_registry(q: str = "", kind: str = "", limit: int = 500, db: Session = Depends(get_db)):
+    """Deduplicated catalogue of hosts, services and technologies across the surface."""
+    ql = q.lower().strip()
+
+    hosts = []
+    for a in db.scalars(select(Asset)).all():
+        name = a.value
+        if ql and ql not in name.lower() and ql not in (a.ip_address or "").lower():
+            continue
+        hosts.append({"kind": "web", "name": name, "ip_address": a.ip_address or "",
+                      "asset_type": a.asset_type, "last_seen": _dt(a.last_seen)})
+    for d in db.scalars(select(NetworkDevice)).all():
+        name = d.hostname or d.ip_address
+        if ql and ql not in name.lower() and ql not in (d.ip_address or "").lower():
+            continue
+        hosts.append({"kind": "network", "name": name, "ip_address": d.ip_address,
+                      "asset_type": "network_device", "last_seen": _dt(d.last_seen)})
+
+    svc: dict[tuple, dict] = {}
+    def _add_svc(product, version, kind, host):
+        if not product:
+            return
+        key = (product.lower(), (version or "").lower())
+        row = svc.get(key)
+        if not row:
+            row = svc[key] = {"product": product, "version": version or "", "count": 0, "hosts": [], "kinds": set()}
+        row["count"] += 1
+        row["kinds"].add(kind)
+        if len(row["hosts"]) < 12 and host not in row["hosts"]:
+            row["hosts"].append(host)
+    for s in db.scalars(select(Service)).all():
+        a = db.get(Asset, s.asset_id)
+        _add_svc(s.product, s.version, "web", a.value if a else "")
+    for s in db.scalars(select(NetworkService)).all():
+        d = db.get(NetworkDevice, s.device_id)
+        _add_svc(s.product, s.version, "network", (d.ip_address if d else ""))
+
+    tech: dict[tuple, dict] = {}
+    for t in db.scalars(select(Technology)).all():
+        if not t.product:
+            continue
+        key = (t.product.lower(), (t.version or "").lower())
+        row = tech.get(key)
+        if not row:
+            row = tech[key] = {"product": t.product, "version": t.version or "", "vendor": t.vendor or "", "count": 0}
+        row["count"] += 1
+
+    services = [{**v, "kinds": sorted(v["kinds"])} for v in svc.values()]
+    if ql:
+        services = [s for s in services if ql in s["product"].lower() or ql in s["version"].lower()]
+        techs = [t for t in tech.values() if ql in t["product"].lower() or ql in t["version"].lower()]
+    else:
+        techs = list(tech.values())
+    services.sort(key=lambda x: x["count"], reverse=True)
+    techs.sort(key=lambda x: x["count"], reverse=True)
+    hosts.sort(key=lambda x: x["name"])
+    return {
+        "summary": {"hosts": len(hosts), "services": len(services), "technologies": len(techs)},
+        "hosts": hosts[:limit], "services": services[:limit], "technologies": techs[:limit],
+    }
+
+
+def _snapshot_devices(snap: NetworkSnapshot) -> dict:
+    return {d.get("ip_address"): d for d in (snap.inventory or []) if d.get("ip_address")}
+
+
+@app.get("/api/v1/network/snapshots/compare")
+def compare_network_snapshots(base_id: int, target_id: int, db: Session = Depends(get_db)):
+    """Diff two point-in-time network snapshots (devices and open services)."""
+    base = db.get(NetworkSnapshot, base_id)
+    target = db.get(NetworkSnapshot, target_id)
+    if not base or not target:
+        raise HTTPException(404, "Snapshot not found")
+    b_dev, t_dev = _snapshot_devices(base), _snapshot_devices(target)
+    b_ips, t_ips = set(b_dev), set(t_dev)
+
+    def _svc_key(s):
+        return f"{s.get('port')}/{s.get('protocol')}"
+
+    new_devices = [t_dev[ip] for ip in sorted(t_ips - b_ips)]
+    removed_devices = [b_dev[ip] for ip in sorted(b_ips - t_ips)]
+    changed = []
+    for ip in sorted(b_ips & t_ips):
+        bs = {_svc_key(s): s for s in (b_dev[ip].get("services") or [])}
+        ts = {_svc_key(s): s for s in (t_dev[ip].get("services") or [])}
+        added = [ts[k] for k in sorted(set(ts) - set(bs))]
+        removed = [bs[k] for k in sorted(set(bs) - set(ts))]
+        version_changes = []
+        for k in sorted(set(bs) & set(ts)):
+            if (bs[k].get("product"), bs[k].get("version")) != (ts[k].get("product"), ts[k].get("version")):
+                version_changes.append({"service": k, "before": f"{bs[k].get('product','')} {bs[k].get('version','')}".strip(), "after": f"{ts[k].get('product','')} {ts[k].get('version','')}".strip()})
+        if added or removed or version_changes:
+            changed.append({
+                "ip_address": ip, "hostname": t_dev[ip].get("hostname") or b_dev[ip].get("hostname") or "",
+                "new_services": added, "removed_services": removed, "version_changes": version_changes,
+            })
+    return {
+        "base": {"id": base.id, "assessment_id": base.assessment_id, "created_at": _dt(base.created_at), "device_count": len(b_dev)},
+        "target": {"id": target.id, "assessment_id": target.assessment_id, "created_at": _dt(target.created_at), "device_count": len(t_dev)},
+        "summary": {
+            "new_devices": len(new_devices), "removed_devices": len(removed_devices),
+            "changed_devices": len(changed),
+            "new_services": sum(len(c["new_services"]) for c in changed),
+            "removed_services": sum(len(c["removed_services"]) for c in changed),
+        },
+        "new_devices": new_devices, "removed_devices": removed_devices, "changed_devices": changed,
+    }
 
 
 @app.get("/api/v1/threat-hunt/cves")
