@@ -1599,32 +1599,69 @@ def _sslscan_summary(output: str, hostname: str = "") -> dict:
             "certificate_key": value(r"(?:Public Key Algorithm|RSA Key Strength|Public Key)\s*:\s*(.+)")}
 
 
+def _tls_details_from_cert(cert: TlsCertificate) -> dict | None:
+    """Shape a TlsCertificate (from the TLS inventory probe) like an SSLScan summary."""
+    if not cert or cert.status == "error":
+        return None
+    return {
+        "protocols": [cert.tls_version] if cert.tls_version else [],
+        "certificate_subject": cert.subject_cn or None,
+        "certificate_issuer": cert.issuer or None,
+        "certificate_valid_from": _dt(cert.not_before),
+        "certificate_valid_until": _dt(cert.not_after),
+        "certificate_signature": None,
+        "certificate_key": None,
+        "certificate_self_signed": bool(cert.self_signed),
+        "source": f"TLS probe · {_dt(cert.collected_at)}",
+    }
+
+
+def _probe_certs_by_host(db: Session, hosts: list[str]) -> dict[str, TlsCertificate]:
+    """Latest non-error TLS probe row per host (lowercased), preferring port 443."""
+    wanted = {h.lower() for h in hosts if h}
+    if not wanted:
+        return {}
+    rows = db.scalars(select(TlsCertificate).where(func.lower(TlsCertificate.host).in_(wanted))
+                      .order_by(TlsCertificate.collected_at.asc())).all()
+    out: dict[str, TlsCertificate] = {}
+    for r in rows:
+        if r.status == "error":
+            continue
+        key = (r.host or "").lower()
+        prev = out.get(key)
+        # Prefer 443; otherwise the most recent wins (rows are ascending by time).
+        if prev is None or r.port == 443 or prev.port != 443:
+            out[key] = r
+    return out
+
+
 def _asset_tls_summary(db: Session, asset: Asset) -> dict:
     empty = {"protocols": [], "certificate_subject": None, "certificate_issuer": None,
              "certificate_valid_from": None, "certificate_valid_until": None,
              "certificate_signature": None, "certificate_key": None,
              "certificate_self_signed": None, "source": None}
     group_ids = db.scalars(select(AssetGroupMembership.group_id).where(AssetGroupMembership.asset_id == asset.id)).all()
-    if not group_ids:
-        return empty
-    artifacts = db.scalars(select(ScanArtifact).join(ScanJob, ScanJob.id == ScanArtifact.job_id)
-                           .where(ScanJob.group_id.in_(group_ids), ScanArtifact.tool_name.ilike("%sslscan%"))
-                           .order_by(desc(ScanArtifact.created_at)).limit(50)).all()
-    host_marker = re.compile(rf"(?<![\w.-]){re.escape(asset.value)}(?![\w.-])", re.I)
-    for artifact in artifacts:
-        try:
-            output = gzip.decompress(artifact.content_gzip).decode("utf-8", errors="replace")
-        except Exception:
-            continue
-        artifact_target = (artifact.target or "").lower()
-        target_matches = artifact_target == asset.value.lower() or artifact_target.startswith(asset.value.lower() + ":")
-        if not target_matches and not host_marker.search(output):
-            continue
-        details = _sslscan_summary(output, asset.value if host_marker.search(output) else "")
-        if any(value for key, value in details.items() if key not in {"certificate_self_signed", "source"}) or details.get("certificate_self_signed") is not None:
-            details["source"] = f"SSLScan · {artifact.created_at.isoformat()}"
-            return details
-    return empty
+    if group_ids:
+        artifacts = db.scalars(select(ScanArtifact).join(ScanJob, ScanJob.id == ScanArtifact.job_id)
+                               .where(ScanJob.group_id.in_(group_ids), ScanArtifact.tool_name.ilike("%sslscan%"))
+                               .order_by(desc(ScanArtifact.created_at)).limit(50)).all()
+        host_marker = re.compile(rf"(?<![\w.-]){re.escape(asset.value)}(?![\w.-])", re.I)
+        for artifact in artifacts:
+            try:
+                output = gzip.decompress(artifact.content_gzip).decode("utf-8", errors="replace")
+            except Exception:
+                continue
+            artifact_target = (artifact.target or "").lower()
+            target_matches = artifact_target == asset.value.lower() or artifact_target.startswith(asset.value.lower() + ":")
+            if not target_matches and not host_marker.search(output):
+                continue
+            details = _sslscan_summary(output, asset.value if host_marker.search(output) else "")
+            if any(value for key, value in details.items() if key not in {"certificate_self_signed", "source"}) or details.get("certificate_self_signed") is not None:
+                details["source"] = f"SSLScan · {artifact.created_at.isoformat()}"
+                return details
+    # Fall back to the TLS inventory probe (tls_certificates) when no SSLScan evidence exists.
+    probe = _probe_certs_by_host(db, [asset.value]).get(asset.value.lower())
+    return _tls_details_from_cert(probe) or empty
 
 
 def _asset_cdn_fingerprints(db: Session, asset: Asset, technologies: list[Technology]) -> list[str]:
@@ -1729,6 +1766,18 @@ def asset_group_report(group_id: int, request: Request, db: Session = Depends(ge
                     parsed_tls = _sslscan_summary(output, asset.value)
                     if any(parsed_tls.values()):
                         tls_details_by_asset[asset.id] = parsed_tls
+    # Fall back to the TLS inventory probe (tls_certificates) for hosts without SSLScan evidence.
+    probe_certs = _probe_certs_by_host(db, [a.value for a in assets])
+    for asset in assets:
+        cert = probe_certs.get(asset.value.lower())
+        if not cert:
+            continue
+        tls_hosts.add(asset.id)
+        tls_evidence.setdefault(asset.id, f"TLS certificate collected · {cert.status}")
+        if asset.id not in tls_details_by_asset:
+            details = _tls_details_from_cert(cert)
+            if details:
+                tls_details_by_asset[asset.id] = details
     tech_names: dict[str, str] = {}
     for t in technologies:
         key = _technology_key(t.product) if t.product else ""

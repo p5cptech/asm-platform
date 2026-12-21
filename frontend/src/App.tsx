@@ -128,6 +128,14 @@ type View =
   | "Activity"
   | "Network"
   | "User & RBAC";
+
+// Certificate dates may be ISO (from the TLS probe) or human strings (SSLScan);
+// format the former, pass the latter through.
+function fmtCertDate(v: any): string {
+  if (!v) return "—";
+  return typeof v === "string" && v.includes("T") ? dateShort(v) : String(v);
+}
+
 type Group = {
   id: number;
   name: string;
@@ -3462,13 +3470,17 @@ function GroupDetail({
                 <div>
                   <span>Valid from</span>
                   <strong>
-                    {assetDetail.tls_details?.certificate_valid_from || "—"}
+                    {fmtCertDate(
+                      assetDetail.tls_details?.certificate_valid_from,
+                    )}
                   </strong>
                 </div>
                 <div>
                   <span>Valid until</span>
                   <strong>
-                    {assetDetail.tls_details?.certificate_valid_until || "—"}
+                    {fmtCertDate(
+                      assetDetail.tls_details?.certificate_valid_until,
+                    )}
                   </strong>
                 </div>
                 <div>
