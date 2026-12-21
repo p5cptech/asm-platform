@@ -1753,6 +1753,27 @@ function GroupDetail({
   const services = assets.flatMap((a) =>
     (a.services || []).map((s: any) => ({ ...s, host: a.value })),
   );
+  const [tlsScanning, setTlsScanning] = useState(false);
+  const scanGroupTls = async () => {
+    setTlsScanning(true);
+    try {
+      const r = await api<any>(`/api/v1/tls/collect?group_id=${group.id}`, {
+        method: "POST",
+      });
+      notify(
+        `TLS scan: ${r.checked} checked · ${r.valid} valid · ${r.expiring} expiring · ${r.expired} expired · ${r.errors} errors`,
+      );
+      // Refresh the report hosts so the TLS column and detail modal update.
+      api<any>(`/api/v1/asset-groups/${group.id}/report`)
+        .then(setReport)
+        .catch(() => {});
+      onRefresh();
+    } catch (e: any) {
+      notify(e.message, "error");
+    } finally {
+      setTlsScanning(false);
+    }
+  };
   const filteredServices = services.filter(
     (r: any) =>
       `${r.host} ${r.service_name} ${r.product} ${r.version} ${r.port}`
@@ -1967,6 +1988,17 @@ function GroupDetail({
             <button className="button button-quiet" onClick={onRefresh}>
               <RefreshCw size={14} /> Refresh
             </button>
+            {tab === "Subdomains" && (
+              <button
+                className="button button-outline"
+                disabled={tlsScanning}
+                onClick={scanGroupTls}
+                title="Probe HTTPS certificates for this group's hosts"
+              >
+                <KeyRound size={14} className={tlsScanning ? "spin" : ""} />{" "}
+                {tlsScanning ? "Scanning TLS…" : "Scan TLS"}
+              </button>
+            )}
             <button
               className="button button-outline"
               onClick={() => {

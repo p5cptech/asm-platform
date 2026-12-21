@@ -2630,12 +2630,15 @@ def _tls_dict(c: TlsCertificate) -> dict:
 
 
 @app.post("/api/v1/tls/collect")
-def tls_collect(request: Request, db: Session = Depends(get_db)):
+def tls_collect(request: Request, group_id: int | None = None, db: Session = Depends(get_db)):
     if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
         raise HTTPException(403, "TLS collection requires the Analyst, Network Operator or Admin role")
     from .services.tls_dns import collect_tls
-    result = collect_tls(db)
-    db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="tls_collected", resource_type="workspace", resource_id="", details=result))
+    asset_ids = None
+    if group_id is not None:
+        asset_ids = db.scalars(select(AssetGroupMembership.asset_id).where(AssetGroupMembership.group_id == group_id)).all()
+    result = collect_tls(db, asset_ids=asset_ids)
+    db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="tls_collected", resource_type="asset_group" if group_id else "workspace", resource_id=str(group_id or ""), details=result))
     db.commit()
     return result
 
