@@ -10,8 +10,10 @@ best-effort: a failing host is recorded with an error, never raised.
 """
 from __future__ import annotations
 
+import os
 import socket
 import ssl
+import tempfile
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -57,42 +59,84 @@ def _host_matches(host: str, cn: str, sans: list[str]) -> bool:
     return False
 
 
-def probe_tls(host: str, port: int = 443) -> dict:
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE  # we inspect, not enforce trust
+def _decode_der(der: bytes) -> dict:
+    """Decode a DER certificate into the same dict shape as getpeercert().
+
+    Needed for the non-verifying path: an unverified handshake returns an empty
+    getpeercert() dict, so we read the cert in binary form and decode it via the
+    stdlib's PEM decoder (no third-party crypto library required).
+    """
+    pem = ssl.DER_cert_to_PEM_cert(der)
+    tf = tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False)
     try:
+        tf.write(pem)
+        tf.flush()
+        tf.close()
+        return ssl._ssl._test_decode_cert(tf.name)  # type: ignore[attr-defined]
+    finally:
+        try:
+            os.unlink(tf.name)
+        except OSError:
+            pass
+
+
+def _build_tls_result(host: str, cert: dict, version: str) -> dict:
+    subject_cn = _name_from(cert.get("subject", ()))
+    issuer_cn = _name_from(cert.get("issuer", ()))
+    sans = [v for t, v in cert.get("subjectAltName", ()) if t == "DNS"]
+    not_before = _parse_cert_time(cert.get("notBefore", ""))
+    not_after = _parse_cert_time(cert.get("notAfter", ""))
+    now = datetime.now(timezone.utc)
+    status = "valid"
+    if not_after:
+        if not_after < now:
+            status = "expired"
+        elif (not_after - now).days <= EXPIRY_WARN_DAYS:
+            status = "expiring"
+    return {
+        "status": status,
+        "subject_cn": subject_cn,
+        "issuer": issuer_cn,
+        "san": sans,
+        "not_before": not_before,
+        "not_after": not_after,
+        "self_signed": bool(subject_cn and subject_cn == issuer_cn),
+        "hostname_match": _host_matches(host, subject_cn, sans),
+        "tls_version": version,
+        "error": "",
+    }
+
+
+def probe_tls(host: str, port: int = 443) -> dict:
+    # Stage 1: a verifying handshake. For a trusted, in-date, correctly-named
+    # certificate this populates getpeercert() with the full parsed dict.
+    try:
+        ctx = ssl.create_default_context()
         with socket.create_connection((host, port), timeout=_TIMEOUT) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as ssock:
                 cert = ssock.getpeercert()
                 version = ssock.version() or ""
-        if not cert:
-            # CERT_NONE can yield an empty dict; fall back to binary form.
+        if cert:
+            return _build_tls_result(host, cert, version)
+    except ssl.SSLCertVerificationError:
+        pass  # expired / self-signed / hostname mismatch — read details below
+    except (socket.timeout, TimeoutError):
+        return {"status": "error", "error": "connection timed out"}
+    except (ConnectionError, OSError) as exc:
+        return {"status": "error", "error": str(exc)[:200]}
+
+    # Stage 2: a non-verifying handshake so we can still inspect an untrusted,
+    # expired, self-signed or mis-named certificate (getpeercert() would be
+    # empty here, so read the DER form and decode it ourselves).
+    try:
+        ctx = ssl._create_unverified_context()
+        with socket.create_connection((host, port), timeout=_TIMEOUT) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                der = ssock.getpeercert(binary_form=True)
+                version = ssock.version() or ""
+        if not der:
             return {"status": "error", "error": "no certificate returned"}
-        subject_cn = _name_from(cert.get("subject", ()))
-        issuer_cn = _name_from(cert.get("issuer", ()))
-        sans = [v for t, v in cert.get("subjectAltName", ()) if t == "DNS"]
-        not_before = _parse_cert_time(cert.get("notBefore", ""))
-        not_after = _parse_cert_time(cert.get("notAfter", ""))
-        now = datetime.now(timezone.utc)
-        status = "valid"
-        if not_after:
-            if not_after < now:
-                status = "expired"
-            elif (not_after - now).days <= EXPIRY_WARN_DAYS:
-                status = "expiring"
-        return {
-            "status": status,
-            "subject_cn": subject_cn,
-            "issuer": issuer_cn,
-            "san": sans,
-            "not_before": not_before,
-            "not_after": not_after,
-            "self_signed": bool(subject_cn and subject_cn == issuer_cn),
-            "hostname_match": _host_matches(host, subject_cn, sans),
-            "tls_version": version,
-            "error": "",
-        }
+        return _build_tls_result(host, _decode_der(der), version)
     except Exception as exc:  # noqa: BLE001
         return {"status": "error", "error": str(exc)[:200]}
 
