@@ -2224,3 +2224,520 @@ table tbody tr:hover td {
   color: var(--muted, #315a81);
   margin-top: 2px;
 }
+
+.risk-cell { display: flex; flex-direction: column; gap: 2px; }
+.risk-cell .cell-sub { font-size: 11px; }
+
+/* ============================================================ Top navigation (ADR SOC shell) */
+.app-shell-topnav {
+  flex-direction: column;
+}
+.topnav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 60px;
+  padding: 0 22px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--panel-line);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+}
+.topnav-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 14px;
+  margin-right: 6px;
+  border-right: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+.topnav-brand .brand-mark.brand-image {
+  width: 36px;
+  height: 36px;
+}
+.topnav-menu {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.topnav-group {
+  position: relative;
+}
+.topnav-link {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 13px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 550;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+.topnav-link svg {
+  color: var(--muted);
+}
+.topnav-link:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.topnav-link:hover svg,
+.topnav-group.open .topnav-link svg {
+  color: var(--accent);
+}
+.topnav-link.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+.topnav-link.active svg {
+  color: var(--accent);
+}
+.topnav-caret {
+  margin-left: 1px;
+  transition: transform 0.15s ease;
+}
+.topnav-group.open .topnav-caret {
+  transform: rotate(180deg);
+}
+.topnav-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 212px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-raised);
+  padding: 6px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.topnav-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  border-radius: 7px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.topnav-dropdown-item svg {
+  color: var(--muted);
+}
+.topnav-dropdown-item:hover {
+  background: var(--accent-soft);
+}
+.topnav-dropdown-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.topnav-dropdown-item.active svg {
+  color: var(--accent);
+}
+.topnav-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.topnav-action-wrap {
+  position: relative;
+}
+.topnav-action-wrap .add-button {
+  width: auto;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  gap: 7px;
+  font-size: 12.5px;
+}
+.topnav-action-wrap .add-chevron {
+  margin-left: 2px;
+}
+.topnav-action-wrap .action-menu {
+  left: auto;
+  right: 0;
+  top: 42px;
+  width: 248px;
+}
+.topnav-right .system-status {
+  font-size: 11px;
+}
+.topnav-account {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+.topnav-account .avatar {
+  background: var(--caramel);
+  color: var(--text);
+  width: 30px;
+  height: 30px;
+  font-size: 10px;
+}
+.topnav-account .account-info strong {
+  font-size: 12px;
+}
+.topnav-account .account-info small {
+  font-size: 9.5px;
+}
+.app-shell-topnav .content-area {
+  padding-top: 24px;
+}
+@media (max-width: 1060px) {
+  .mobile-menu {
+    display: grid !important;
+    place-items: center;
+  }
+  .topnav-menu {
+    position: absolute;
+    top: 60px;
+    left: 0;
+    right: 0;
+    flex-direction: column;
+    align-items: stretch;
+    background: var(--panel);
+    border-bottom: 1px solid var(--panel-line);
+    padding: 8px;
+    gap: 3px;
+    display: none;
+    box-shadow: var(--shadow-raised);
+  }
+  .topnav-menu.mobile-open {
+    display: flex;
+  }
+  .topnav-group,
+  .topnav-link {
+    width: 100%;
+  }
+  .topnav-dropdown {
+    position: static;
+    box-shadow: none;
+    border: 0;
+    padding: 2px 0 2px 24px;
+  }
+  .topnav-account .account-info {
+    display: none;
+  }
+}
+
+/* ============================================================ Fix These First (prioritization) */
+.prio-row .device-row-head {
+  align-items: center;
+}
+.risk-score {
+  flex: 0 0 auto;
+  min-width: 46px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  font-size: 18px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  background: var(--muted2, #94a3b8);
+}
+.risk-score.critical {
+  background: var(--red, #dc2626);
+}
+.risk-score.high {
+  background: #ea580c;
+}
+.risk-score.medium {
+  background: #ca8a04;
+}
+.risk-score.low {
+  background: #64748b;
+}
+.prio-factors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.factor-chip {
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+  font-weight: 550;
+}
+
+/* ============================================================ Notifications */
+.channel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+.channel-card {
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.channel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.channel-head > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.channel-head strong {
+  font-size: 13.5px;
+}
+.channel-target {
+  color: var(--muted);
+  font-size: 11.5px;
+  word-break: break-all;
+}
+.channel-events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.channel-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+.channel-actions .button.danger {
+  color: var(--red);
+}
+.smtp-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.event-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+/* ============================================================ Coverage dashboard */
+.coverage-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+}
+.coverage-gauge {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.coverage-gauge > small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.gauge-num {
+  font-size: 34px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--green, #16a34a);
+  line-height: 1;
+}
+.gauge-num.low {
+  color: var(--red, #dc2626);
+}
+.coverage-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--panel-alt);
+  margin: 3px 0;
+}
+.coverage-bar .seg {
+  display: block;
+}
+.coverage-bar .seg.current {
+  background: var(--green, #16a34a);
+}
+.coverage-bar .seg.stale {
+  background: #ea580c;
+}
+.coverage-bar .seg.never {
+  background: var(--red, #dc2626);
+}
+.coverage-bar .seg.empty {
+  background: transparent;
+}
+
+/* ============================================================ Snapshot compare */
+.compare-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.compare-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.compare-controls select {
+  min-width: 240px;
+}
+.compare-arrow {
+  padding-bottom: 8px;
+  color: var(--muted);
+  font-size: 16px;
+}
+.compare-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 6px;
+}
+.community-chip.big.new {
+  color: var(--green, #16a34a);
+}
+.community-chip.big.removed {
+  color: var(--red, #dc2626);
+}
+.compare-block {
+  margin-top: 14px;
+}
+.compare-h {
+  font-size: 12px;
+  margin: 0 0 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--muted);
+}
+.compare-h.new {
+  color: var(--green, #16a34a);
+}
+.compare-h.removed {
+  color: var(--red, #dc2626);
+}
+.compare-item {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.compare-item small {
+  margin-left: auto;
+  color: var(--muted);
+}
+.compare-change {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.compare-line {
+  font-family: var(--mono, monospace);
+  font-size: 12px;
+  padding: 2px 0 2px 12px;
+  color: var(--muted);
+}
+.compare-line.new {
+  color: var(--green, #16a34a);
+}
+.compare-line.removed {
+  color: var(--red, #dc2626);
+}
+
+/* ============================================================ Evidence viewer */
+.evidence-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.evidence-block p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.5;
+}
+.evidence-json {
+  margin: 0;
+  max-height: 340px;
+  overflow: auto;
+  background: var(--panel-alt);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-family: var(--mono, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ============================================================ Drift timeline + DNS discovery */
+.drift-timeline {
+  display: flex;
+  flex-direction: column;
+}
+.drift-event {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  gap: 14px;
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.drift-when {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.drift-when strong {
+  font-size: 12.5px;
+}
+.drift-when small {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-family: var(--mono, monospace);
+}
+.drift-body .compare-summary {
+  margin: 0 0 6px;
+}
+.dns-discovered {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 10px;
+  max-height: 260px;
+  overflow: auto;
+}
+.factor-chip.is-new {
+  background: var(--green, #16a34a);
+  color: #fff;
+}

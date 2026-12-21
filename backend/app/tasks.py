@@ -61,8 +61,31 @@ def sync_all_sources():
 def run_correlation():
     db = SessionLocal()
     try:
-        result = correlate_asset_inventory(db)
-        return result
+        # New-CVE replay: re-correlate web + network inventory against the
+        # (freshly synced) catalogue and persist newly-surfaced CVEs.
+        from .services.cve_replay import replay_cve_matches
+        from .models import CveReplayRun, ActivityLog
+        result = replay_cve_matches(db)
+        run = CveReplayRun(triggered_by="scheduler", summary=result["summary"], new_cves=result["new_cves"][:500])
+        db.add(run)
+        if result["summary"].get("new_matches"):
+            db.add(ActivityLog(actor="scheduler", action="cve_replay", resource_type="workspace", resource_id="", details=result["summary"]))
+        db.commit()
+        # Fire KEV / critical-CVE alerts to configured notification channels.
+        try:
+            from .services.notifications import dispatch_event
+            new = result["new_cves"]
+            kev = [x for x in new if x.get("is_kev")]
+            if kev:
+                dispatch_event(db, "new_kev", f"{len(kev)} new CISA KEV CVE(s) on your inventory",
+                               f"Scheduled replay found {result['summary'].get('new_unique_cves', 0)} new CVEs; {len(kev)} are CISA KEV.", kev)
+            crit = [x for x in new if x.get("severity") == "critical" and not x.get("is_kev")]
+            if crit:
+                dispatch_event(db, "new_critical_cve", f"{len(crit)} new critical CVE(s) on your inventory",
+                               f"Scheduled replay found {len(crit)} new critical CVEs on known assets.", crit)
+        except Exception:
+            pass
+        return result["summary"]
     finally:
         db.close()
 

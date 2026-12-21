@@ -140,6 +140,16 @@ class Finding(Base):
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Risk acceptance (status == accepted_risk): documented, time-bounded acknowledgement.
+    risk_reason: Mapped[str] = mapped_column(Text, default="")
+    risk_accepted_by: Mapped[str] = mapped_column(String(80), default="")
+    risk_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    risk_valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Remediation workflow (SLA, ownership, ticketing).
+    assignee: Mapped[str] = mapped_column(String(80), default="")
+    ticket_url: Mapped[str] = mapped_column(String(500), default="")
+    ticket_ref: Mapped[str] = mapped_column(String(80), default="")
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     asset: Mapped[Asset | None] = relationship(back_populates="findings")
 
 
@@ -468,6 +478,112 @@ class SnmpAudit(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+
+
+
+
+
+class TlsCertificate(Base):
+    """A TLS certificate observed on a host:port (active check, read-only)."""
+    __tablename__ = "tls_certificates"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    host: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    port: Mapped[int] = mapped_column(Integer, default=443)
+    asset_id: Mapped[int | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"), nullable=True)
+    subject_cn: Mapped[str] = mapped_column(String(255), default="")
+    issuer: Mapped[str] = mapped_column(String(255), default="")
+    san: Mapped[list] = mapped_column(JSON, default=list)
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    not_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    self_signed: Mapped[bool] = mapped_column(Boolean, default=False)
+    hostname_match: Mapped[bool] = mapped_column(Boolean, default=True)
+    tls_version: Mapped[str] = mapped_column(String(24), default="")
+    status: Mapped[str] = mapped_column(String(24), default="valid", index=True)  # valid|expiring|expired|error
+    error: Mapped[str] = mapped_column(Text, default="")
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (UniqueConstraint("host", "port", name="uq_tls_host_port"),)
+
+
+class DnsRecord(Base):
+    """A resolved DNS record (or dangling result) for a known host."""
+    __tablename__ = "dns_records"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    host: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    record_type: Mapped[str] = mapped_column(String(12), default="A")
+    value: Mapped[str] = mapped_column(String(255), default="")
+    resolved: Mapped[bool] = mapped_column(Boolean, default=True)
+    collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (UniqueConstraint("host", "record_type", "value", name="uq_dns_record"),)
+
+class NotificationChannel(Base):
+    """An outbound alert destination the admin configures (webhook / Slack / email)."""
+    __tablename__ = "notification_channels"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    channel_type: Mapped[str] = mapped_column(String(24), default="webhook")  # webhook | slack | email
+    target: Mapped[str] = mapped_column(Text, default="")  # URL, or comma-separated emails
+    events: Mapped[list] = mapped_column(JSON, default=list)  # subscribed event keys; empty = all
+    config: Mapped[dict] = mapped_column(JSON, default=dict)  # smtp host/port/user/password/from, headers
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_status: Mapped[str] = mapped_column(String(255), default="")
+
+
+
+class TicketIntegration(Base):
+    """An issue-tracker integration the admin configures to push findings as tickets."""
+    __tablename__ = "ticket_integrations"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    provider: Mapped[str] = mapped_column(String(24), default="webhook")  # webhook | github | jira
+    config: Mapped[dict] = mapped_column(JSON, default=dict)  # url, token, repo, base_url, project_key, email
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_status: Mapped[str] = mapped_column(String(255), default="")
+
+class NotificationLog(Base):
+    """A record of one delivery attempt to a notification channel."""
+    __tablename__ = "notification_logs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    channel_id: Mapped[int | None] = mapped_column(ForeignKey("notification_channels.id", ondelete="SET NULL"), nullable=True, index=True)
+    channel_name: Mapped[str] = mapped_column(String(120), default="")
+    event_type: Mapped[str] = mapped_column(String(48), default="", index=True)
+    title: Mapped[str] = mapped_column(String(255), default="")
+    status: Mapped[str] = mapped_column(String(24), default="sent")  # sent | failed | skipped
+    detail: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+class CveReplayRun(Base):
+    """A New-CVE replay execution: re-correlating existing inventory with the catalogue."""
+    __tablename__ = "cve_replay_runs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ran_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    triggered_by: Mapped[str] = mapped_column(String(80), default="system")
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    new_cves: Mapped[list] = mapped_column(JSON, default=list)
+
+class NetworkDeviceCve(Base):
+    """A Threat-Hunt CVE matched to a network device's service (product+version from Nmap)."""
+    __tablename__ = "network_device_cves"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("network_devices.id", ondelete="CASCADE"), index=True)
+    cve_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    product: Mapped[str] = mapped_column(String(160), default="")
+    version: Mapped[str] = mapped_column(String(160), default="")
+    port: Mapped[str] = mapped_column(String(24), default="")
+    service_name: Mapped[str] = mapped_column(String(100), default="")
+    severity: Mapped[str] = mapped_column(String(24), default="unknown", index=True)
+    cvss_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    epss_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    is_kev: Mapped[bool] = mapped_column(Boolean, default=False)
+    exploit_available: Mapped[bool] = mapped_column(Boolean, default=False)
+    title: Mapped[str] = mapped_column(Text, default="")
+    matched_cpe: Mapped[str] = mapped_column(String(255), default="")
+    status: Mapped[str] = mapped_column(String(24), default="needs_validation", index=True)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (UniqueConstraint("device_id", "cve_id", "port", name="uq_network_device_cve"),)
 
 class NetworkDeviceSnmp(Base):
     """Latest information read from a device over SNMP (system, interfaces, neighbours, hardware)."""

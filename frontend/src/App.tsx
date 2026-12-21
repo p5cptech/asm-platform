@@ -54,6 +54,10 @@ import {
   X,
   Zap,
   Crosshair,
+  Flame,
+  Gauge,
+  Bell,
+  Send,
   UserPlus,
   KeyRound,
   Inbox,
@@ -77,7 +81,14 @@ import {
   TechIcon,
   downloadBlob,
 } from "./ui";
-import { NetworkInventory, VendorAudit, SnmpAudit } from "./network";
+import {
+  NetworkInventory,
+  VendorAudit,
+  SnmpAudit,
+  NetworkThreatHunt,
+  SnapshotCompare,
+  NetworkDrift,
+} from "./network";
 import {
   ServicesByHost,
   TechStackCompact,
@@ -97,13 +108,23 @@ type View =
   | "Dashboard"
   | "Asset Groups"
   | "All Findings"
+  | "Fix These First"
+  | "SLA & Remediation"
+  | "New CVEs"
   | "Vulnerabilities"
   | "Incidents"
   | "Resolved"
   | "Threat Hunt"
   | "Scan Management"
+  | "Scan Health"
+  | "Object Registry"
+  | "TLS & Certs"
+  | "DNS & Discovery"
+  | "Coverage"
   | "Report History"
   | "Settings"
+  | "Notifications"
+  | "Ticketing"
   | "Activity"
   | "Network"
   | "User & RBAC";
@@ -156,6 +177,69 @@ const navMain: { label: View; icon: any }[] = [
   { label: "Threat Hunt", icon: Shield },
   { label: "Scan Management", icon: Terminal },
   { label: "Report History", icon: FileText },
+];
+
+// Grouped horizontal top-navigation (ADR SOC shell style).
+type NavItem = { label: View; icon: any; adminOnly?: boolean };
+const navGroups: {
+  label: string;
+  icon: any;
+  single?: View;
+  items?: NavItem[];
+}[] = [
+  { label: "Dashboard", icon: Radar, single: "Dashboard" },
+  {
+    label: "Aset & Jaringan",
+    icon: Layers3,
+    items: [
+      { label: "Asset Groups", icon: Layers3 },
+      { label: "Network", icon: Network },
+      { label: "Object Registry", icon: Inbox },
+      { label: "TLS & Certs", icon: KeyRound },
+      { label: "DNS & Discovery", icon: Globe2 },
+    ],
+  },
+  {
+    label: "Findings",
+    icon: Activity,
+    items: [
+      { label: "Fix These First", icon: Flame },
+      { label: "SLA & Remediation", icon: Gauge },
+      { label: "New CVEs", icon: Zap },
+      { label: "All Findings", icon: Activity },
+      { label: "Vulnerabilities", icon: Bug },
+      { label: "Incidents", icon: ShieldAlert },
+      { label: "Resolved", icon: CheckCircle2 },
+    ],
+  },
+  {
+    label: "Security & Labs",
+    icon: Shield,
+    items: [
+      { label: "Threat Hunt", icon: Shield },
+      { label: "Scan Management", icon: Terminal },
+      { label: "Scan Health", icon: Activity },
+    ],
+  },
+  {
+    label: "Reports",
+    icon: FileText,
+    items: [
+      { label: "Coverage", icon: Gauge },
+      { label: "Report History", icon: FileText },
+      { label: "Activity", icon: Activity },
+    ],
+  },
+  {
+    label: "Admin",
+    icon: Settings2,
+    items: [
+      { label: "Settings", icon: Settings2 },
+      { label: "Notifications", icon: Bell, adminOnly: true },
+      { label: "Ticketing", icon: Send, adminOnly: true },
+      { label: "User & RBAC", icon: Users, adminOnly: true },
+    ],
+  },
 ];
 
 const TECH_CATEGORIES = [
@@ -240,6 +324,14 @@ function App() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [dashboard, setDashboard] = useState<any>(null);
   const [findings, setFindings] = useState<any[]>([]);
+  const [prioritization, setPrioritization] = useState<any>(null);
+  const [cveReplay, setCveReplay] = useState<any>(null);
+  const [coverage, setCoverage] = useState<any>(null);
+  const [scanHealth, setScanHealth] = useState<any>(null);
+  const [registry, setRegistry] = useState<any>(null);
+  const [tlsData, setTlsData] = useState<any>(null);
+  const [dnsData, setDnsData] = useState<any>(null);
+  const [slaData, setSlaData] = useState<any>(null);
   const [vulnerabilities, setVulnerabilities] = useState<any[]>([]); // External CVE catalogue for Threat Hunt
   const [detectedVulnerabilities, setDetectedVulnerabilities] = useState<any[]>(
     [],
@@ -272,6 +364,7 @@ function App() {
     text: string;
   } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => localStorage.getItem("adr-sidebar-collapsed") === "1",
   );
@@ -332,6 +425,22 @@ function App() {
                     ),
                 ),
           );
+        } else if (target === "Fix These First") {
+          setPrioritization(await api<any>("/api/v1/prioritization"));
+        } else if (target === "SLA & Remediation") {
+          setSlaData(await api<any>("/api/v1/sla"));
+        } else if (target === "New CVEs") {
+          setCveReplay(await api<any>("/api/v1/cve-replay"));
+        } else if (target === "Coverage") {
+          setCoverage(await api<any>("/api/v1/coverage"));
+        } else if (target === "Scan Health") {
+          setScanHealth(await api<any>("/api/v1/scan-health"));
+        } else if (target === "Object Registry") {
+          setRegistry(await api<any>("/api/v1/registry"));
+        } else if (target === "TLS & Certs") {
+          setTlsData(await api<any>("/api/v1/tls"));
+        } else if (target === "DNS & Discovery") {
+          setDnsData(await api<any>("/api/v1/dns"));
         } else if (target === "Vulnerabilities") {
           setDetectedVulnerabilities(
             await api<any[]>("/api/v1/vulnerabilities"),
@@ -477,7 +586,16 @@ function App() {
     setSelectedGroup(null);
     setView(target);
     setMobileNavOpen(false);
+    setOpenMenu(null);
   };
+  useEffect(() => {
+    if (!openMenu) return;
+    const close = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest(".topnav-group")) setOpenMenu(null);
+    };
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, [openMenu]);
   const refresh = async () => {
     await loadBase();
     await loadView(view);
@@ -651,6 +769,60 @@ function App() {
       onRefresh={() => loadView("User & RBAC")}
       notify={notify}
     />
+  ) : view === "Notifications" ? (
+    <NotificationsPage notify={notify} />
+  ) : view === "Ticketing" ? (
+    <TicketingPage notify={notify} />
+  ) : view === "SLA & Remediation" ? (
+    <SlaPage
+      data={slaData}
+      onRefresh={() => loadView("SLA & Remediation")}
+      onOpenFindings={() => navigate("All Findings")}
+    />
+  ) : view === "Coverage" ? (
+    <CoveragePage
+      data={coverage}
+      onRefresh={() => loadView("Coverage")}
+      onNavigate={navigate}
+    />
+  ) : view === "Scan Health" ? (
+    <ScanHealthPage
+      data={scanHealth}
+      onRefresh={() => loadView("Scan Health")}
+      onNavigate={navigate}
+    />
+  ) : view === "Object Registry" ? (
+    <RegistryPage
+      data={registry}
+      onRefresh={() => loadView("Object Registry")}
+    />
+  ) : view === "TLS & Certs" ? (
+    <TlsPage
+      data={tlsData}
+      role={authUser?.role || "viewer"}
+      onRefresh={() => loadView("TLS & Certs")}
+      notify={notify}
+    />
+  ) : view === "DNS & Discovery" ? (
+    <DnsPage
+      data={dnsData}
+      role={authUser?.role || "viewer"}
+      onRefresh={() => loadView("DNS & Discovery")}
+      notify={notify}
+    />
+  ) : view === "Fix These First" ? (
+    <PrioritizationPage
+      data={prioritization}
+      onRefresh={() => loadView("Fix These First")}
+      onOpenVulns={() => navigate("Vulnerabilities")}
+    />
+  ) : view === "New CVEs" ? (
+    <NewCvesPage
+      data={cveReplay}
+      role={authUser?.role || "viewer"}
+      onRefresh={() => loadView("New CVEs")}
+      notify={notify}
+    />
   ) : view === "All Findings" ? (
     <FindingsPage
       rows={findings}
@@ -732,11 +904,9 @@ function App() {
   if (!authUser) return <LoginPage onLogin={handleLogin} />;
 
   return (
-    <div
-      className={cn("app-shell", sidebarCollapsed && "sidebar-is-collapsed")}
-    >
-      <aside className={cn("sidebar", mobileNavOpen && "mobile-open")}>
-        <div className="brand-row">
+    <div className="app-shell app-shell-topnav">
+      <header className="topnav">
+        <div className="topnav-brand">
           <div className="brand-mark brand-image">
             <span>ADR</span>
             <img
@@ -751,117 +921,120 @@ function App() {
             <strong>Attack Surface</strong>
             <small>Management</small>
           </div>
-          <button
-            className="sidebar-collapse"
-            onClick={toggleSidebar}
-            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            <ChevronLeft size={14} />
-          </button>
         </div>
-        <div className="sidebar-action-wrap">
-          <button
-            className={cn("add-button", actionOpen && "open")}
-            onClick={() => setActionOpen(!actionOpen)}
-          >
-            <Plus size={15} />
-            <span>Add</span>
-            <ChevronDown size={13} className="add-chevron" />
-          </button>
-          {actionOpen && (
-            <div className="action-menu">
-              {actions.map((a) => (
+        <button
+          className="mobile-menu icon-button"
+          onClick={() => setMobileNavOpen(!mobileNavOpen)}
+        >
+          <Menu size={18} />
+        </button>
+        <nav className={cn("topnav-menu", mobileNavOpen && "mobile-open")}>
+          {navGroups.map((group) => {
+            const Icon = group.icon;
+            if (group.single) {
+              return (
                 <button
-                  key={a.type}
-                  onClick={() => {
-                    setActionOpen(false);
-                    setScanPresetGroupId(undefined);
-                    setScanModal(a.type);
-                  }}
+                  key={group.label}
+                  className={cn(
+                    "topnav-link",
+                    view === group.single && !selectedGroup && "active",
+                  )}
+                  onClick={() => navigate(group.single as View)}
                 >
-                  <span>{a.label}</span>
-                  <small>{a.description}</small>
+                  <Icon size={15} strokeWidth={1.9} />
+                  <span>{group.label}</span>
                 </button>
-              ))}
-              <button
-                onClick={() => {
-                  setActionOpen(false);
-                  navigate("Scan Management");
-                }}
-              >
-                <span>Individual Tool</span>
-                <small>Run one registered CLI tool</small>
-              </button>
-            </div>
-          )}
-        </div>
-        <div className="nav-section-label">WORKSPACE</div>
-        <nav className="side-nav">
-          {navMain.map((item) => {
-            const Icon = item.icon;
+              );
+            }
+            const items = (group.items || []).filter(
+              (it) => !it.adminOnly || authUser?.role === "admin",
+            );
+            if (!items.length) return null;
+            const groupActive =
+              !selectedGroup && items.some((it) => it.label === view);
+            const isOpen = openMenu === group.label;
             return (
-              <button
-                key={item.label}
-                className={cn(
-                  "nav-item",
-                  view === item.label && !selectedGroup && "active",
-                )}
-                onClick={() => navigate(item.label)}
+              <div
+                key={group.label}
+                className={cn("topnav-group", isOpen && "open")}
               >
-                <Icon size={16} strokeWidth={1.8} />
-                <span>{item.label}</span>
-              </button>
+                <button
+                  className={cn("topnav-link", groupActive && "active")}
+                  onClick={() => setOpenMenu(isOpen ? null : group.label)}
+                >
+                  <Icon size={15} strokeWidth={1.9} />
+                  <span>{group.label}</span>
+                  <ChevronDown size={13} className="topnav-caret" />
+                </button>
+                {isOpen && (
+                  <div className="topnav-dropdown">
+                    {items.map((it) => {
+                      const ItemIcon = it.icon;
+                      return (
+                        <button
+                          key={it.label}
+                          className={cn(
+                            "topnav-dropdown-item",
+                            view === it.label && !selectedGroup && "active",
+                          )}
+                          onClick={() => navigate(it.label)}
+                        >
+                          <ItemIcon size={15} />
+                          <span>{it.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             );
           })}
         </nav>
-        <div className="nav-section-label settings-label">ADMINISTRATION</div>
-        <nav className="side-nav">
-          <button
-            className={cn(
-              "nav-item",
-              view === "Settings" && !selectedGroup && "active",
-            )}
-            onClick={() => navigate("Settings")}
-          >
-            <Settings2 size={16} />
-            <span>Settings</span>
-          </button>
-          {authUser?.role === "admin" && (
+        <div className="topnav-right">
+          <div className="topnav-action-wrap">
             <button
-              className={cn(
-                "nav-item",
-                view === "User & RBAC" && !selectedGroup && "active",
-              )}
-              onClick={() => navigate("User & RBAC")}
+              className={cn("add-button", actionOpen && "open")}
+              onClick={() => setActionOpen(!actionOpen)}
             >
-              <Users size={16} />
-              <span>User & RBAC</span>
+              <Plus size={15} />
+              <span>Add</span>
+              <ChevronDown size={13} className="add-chevron" />
             </button>
-          )}
-          <button
-            className={cn(
-              "nav-item",
-              view === "Activity" && !selectedGroup && "active",
+            {actionOpen && (
+              <div className="action-menu">
+                {actions.map((a) => (
+                  <button
+                    key={a.type}
+                    onClick={() => {
+                      setActionOpen(false);
+                      setScanPresetGroupId(undefined);
+                      setScanModal(a.type);
+                    }}
+                  >
+                    <span>{a.label}</span>
+                    <small>{a.description}</small>
+                  </button>
+                ))}
+                <button
+                  onClick={() => {
+                    setActionOpen(false);
+                    navigate("Scan Management");
+                  }}
+                >
+                  <span>Individual Tool</span>
+                  <small>Run one registered CLI tool</small>
+                </button>
+              </div>
             )}
-            onClick={() => navigate("Activity")}
-          >
-            <Activity size={16} />
-            <span>Activity & Audit</span>
+          </div>
+          <div className="system-status">
+            <span className={cn("status-dot", !apiConnected && "offline")} />{" "}
+            {apiConnected ? "API connected" : "API unavailable"}
+          </div>
+          <button className="button button-quiet button-sm" onClick={refresh}>
+            <RefreshCw size={13} className={loading ? "spin" : ""} /> Refresh
           </button>
-        </nav>
-        <div className="sidebar-bottom">
-          <button
-            className="docs-link"
-            onClick={() =>
-              notify(
-                "Documentation is available in the project /docs directory",
-              )
-            }
-          >
-            <CircleHelp size={15} /> Documentation{" "}
-            <SquareArrowOutUpRight size={12} />
-          </button>
-          <div className="account-row">
+          <div className="topnav-account">
             <div className="avatar">
               {String(authUser?.username || "A")
                 .slice(0, 2)
@@ -880,37 +1053,8 @@ function App() {
             </button>
           </div>
         </div>
-      </aside>
+      </header>
       <main className="main-content">
-        <header className="topbar">
-          <button
-            className="mobile-menu icon-button"
-            onClick={() => setMobileNavOpen(!mobileNavOpen)}
-          >
-            <Menu size={18} />
-          </button>
-          <div className="breadcrumb">
-            Workspace <ChevronRight size={13} />{" "}
-            <strong>{selectedGroup ? selectedGroup.name : view}</strong>
-          </div>
-          <div className="topbar-right">
-            <div className="system-status">
-              <span className={cn("status-dot", !apiConnected && "offline")} />{" "}
-              {apiConnected ? "API connected" : "API unavailable"}
-            </div>
-            <span className="topbar-divider" />
-            <span className="topbar-time">
-              {new Date().toLocaleDateString("en-GB", {
-                day: "2-digit",
-                month: "short",
-                year: "numeric",
-              })}
-            </span>
-            <button className="button button-quiet button-sm" onClick={refresh}>
-              <RefreshCw size={13} className={loading ? "spin" : ""} /> Refresh
-            </button>
-          </div>
-        </header>
         <div className="content-area">{body}</div>
       </main>
       {scanModal && (
@@ -3579,6 +3723,2022 @@ function AddTechnologyModal({
   );
 }
 
+function TlsPage({
+  data,
+  role,
+  onRefresh,
+  notify,
+}: {
+  data: any;
+  role: string;
+  onRefresh: () => void;
+  notify: (s: string, type?: "success" | "error") => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
+  const canRun = ["admin", "analyst", "network_operator"].includes(role);
+  const s = data?.summary || {};
+  const certs = (data?.certificates || []).filter((c: any) =>
+    `${c.host} ${c.issuer} ${c.subject_cn}`
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
+  const run = async () => {
+    setBusy(true);
+    try {
+      const r = await api<any>("/api/v1/tls/collect", { method: "POST" });
+      notify(
+        `TLS scan: ${r.checked} checked · ${r.expired} expired · ${r.expiring} expiring · ${r.errors} errors`,
+      );
+      onRefresh();
+    } catch (e: any) {
+      notify(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const statusKind = (st: string) =>
+    st === "expired" || st === "error" ? "severity" : st === "expiring" ? "severity" : "status";
+  return (
+    <>
+      <PageHeader
+        title="TLS & Certificates"
+        subtitle="Certificate inventory for HTTPS assets — expiry, issuer, self-signed and hostname-mismatch detection"
+        right={
+          <>
+            {canRun && (
+              <button
+                className="button button-primary"
+                disabled={busy}
+                onClick={run}
+              >
+                <KeyRound size={14} className={busy ? "spin" : ""} />{" "}
+                {busy ? "Scanning…" : "Scan certificates"}
+              </button>
+            )}
+            <button className="button button-quiet" onClick={onRefresh}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </>
+        }
+      />
+      {!data?.certificates?.length ? (
+        <EmptyState
+          title="No certificates collected"
+          detail={
+            canRun
+              ? "Click “Scan certificates” to inspect TLS on your HTTPS assets (read-only handshake)."
+              : "No certificates have been collected yet."
+          }
+          icon={KeyRound}
+        />
+      ) : (
+        <>
+          <div className="coverage-kpis">
+            <div className="panel coverage-gauge">
+              <small>Certificates</small>
+              <strong className="gauge-num">{s.total}</strong>
+            </div>
+            <div className="panel coverage-gauge">
+              <small>Expired</small>
+              <strong className={cn("gauge-num", s.expired > 0 && "low")}>
+                {s.expired}
+              </strong>
+            </div>
+            <div className="panel coverage-gauge">
+              <small>Expiring ≤30d</small>
+              <strong className={cn("gauge-num", s.expiring > 0 && "low")}>
+                {s.expiring}
+              </strong>
+            </div>
+            <div className="panel coverage-gauge">
+              <small>Self-signed / mismatch</small>
+              <strong className="gauge-num">
+                {s.self_signed} / {s.mismatch}
+              </strong>
+            </div>
+          </div>
+          <div className="toolbar inline-toolbar">
+            <div className="search-box">
+              <Search size={14} />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search host or issuer"
+              />
+            </div>
+          </div>
+          <section className="panel table-panel">
+            <DataTable
+              rows={certs}
+              columns={[
+                {
+                  key: "status",
+                  label: "Status",
+                  render: (r: any) => (
+                    <Badge value={r.status} kind={statusKind(r.status)} />
+                  ),
+                },
+                {
+                  key: "host",
+                  label: "Host",
+                  render: (r: any) => (
+                    <strong className="mono table-strong">
+                      {r.host}:{r.port}
+                    </strong>
+                  ),
+                },
+                {
+                  key: "days_to_expiry",
+                  label: "Expiry",
+                  render: (r: any) =>
+                    r.days_to_expiry == null ? (
+                      r.error ? (
+                        <span className="muted-text">{r.error}</span>
+                      ) : (
+                        "—"
+                      )
+                    ) : (
+                      <span
+                        className={cn(
+                          "cvss-num",
+                          r.days_to_expiry < 0
+                            ? "critical"
+                            : r.days_to_expiry <= 30
+                              ? "high"
+                              : "",
+                        )}
+                      >
+                        {r.days_to_expiry < 0
+                          ? `expired ${-r.days_to_expiry}d ago`
+                          : `${r.days_to_expiry}d`}
+                      </span>
+                    ),
+                },
+                { key: "issuer", label: "Issuer" },
+                {
+                  key: "flags",
+                  label: "Flags",
+                  render: (r: any) => (
+                    <div className="signal-row">
+                      {r.self_signed && (
+                        <span className="signal exploit">self-signed</span>
+                      )}
+                      {!r.hostname_match && r.status !== "error" && (
+                        <span className="signal kev">name mismatch</span>
+                      )}
+                      {r.tls_version && (
+                        <span className="signal">{r.tls_version}</span>
+                      )}
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
+function DnsPage({
+  data,
+  role,
+  onRefresh,
+  notify,
+}: {
+  data: any;
+  role: string;
+  onRefresh: () => void;
+  notify: (s: string, type?: "success" | "error") => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [domain, setDomain] = useState("");
+  const [discovered, setDiscovered] = useState<any>(null);
+  const canRun = ["admin", "analyst", "network_operator"].includes(role);
+  const s = data?.summary || {};
+  const resolve = async () => {
+    setBusy(true);
+    try {
+      const r = await api<any>("/api/v1/dns/collect", { method: "POST" });
+      notify(
+        `DNS: ${r.resolved} resolved · ${r.dangling} dangling of ${r.hosts} hosts`,
+      );
+      onRefresh();
+    } catch (e: any) {
+      notify(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const discover = async () => {
+    if (!domain.trim()) return;
+    setBusy(true);
+    try {
+      const r = await api<any>(
+        `/api/v1/dns/discover?domain=${encodeURIComponent(domain.trim())}`,
+        { method: "POST" },
+      );
+      setDiscovered(r);
+      if (r.error) notify(`Discovery error: ${r.error}`, "error");
+      else
+        notify(
+          `crt.sh: ${r.subdomains.length} subdomains (${r.new.length} not in inventory)`,
+        );
+    } catch (e: any) {
+      notify(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <PageHeader
+        title="DNS & Discovery"
+        subtitle="Resolve known hosts (detect dangling DNS) and discover subdomains via certificate transparency"
+        right={
+          <>
+            {canRun && (
+              <button
+                className="button button-primary"
+                disabled={busy}
+                onClick={resolve}
+              >
+                <Globe2 size={14} className={busy ? "spin" : ""} />{" "}
+                {busy ? "Resolving…" : "Resolve hosts"}
+              </button>
+            )}
+            <button className="button button-quiet" onClick={onRefresh}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </>
+        }
+      />
+      {canRun && (
+        <section className="panel" style={{ padding: "14px 16px", marginBottom: 16 }}>
+          <div className="panel-heading" style={{ border: 0, paddingBottom: 8 }}>
+            <div>
+              <h3>Subdomain discovery (crt.sh)</h3>
+              <p>
+                Queries public certificate-transparency logs for a domain you
+                own. This is an external lookup.
+              </p>
+            </div>
+          </div>
+          <div className="compare-controls">
+            <input
+              value={domain}
+              onChange={(e) => setDomain(e.target.value)}
+              placeholder="example.com"
+              style={{ minWidth: 240 }}
+            />
+            <button
+              className="button button-primary button-sm"
+              disabled={busy || !domain.trim()}
+              onClick={discover}
+            >
+              <Search size={13} /> Discover
+            </button>
+          </div>
+          {discovered && !discovered.error && (
+            <div style={{ marginTop: 12 }}>
+              <div className="compare-summary">
+                <span className="community-chip big">
+                  {discovered.subdomains.length} found
+                </span>
+                <span className="community-chip big new">
+                  {discovered.new.length} new
+                </span>
+              </div>
+              <div className="dns-discovered">
+                {discovered.subdomains.map((d: string) => (
+                  <span
+                    className={cn(
+                      "factor-chip",
+                      discovered.new.includes(d) && "is-new",
+                    )}
+                    key={d}
+                  >
+                    {d}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+      <div className="coverage-kpis">
+        <div className="panel coverage-gauge">
+          <small>Hosts resolved</small>
+          <strong className="gauge-num">{s.resolved ?? "—"}</strong>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>Dangling (unresolved)</small>
+          <strong className={cn("gauge-num", (s.dangling || 0) > 0 && "low")}>
+            {s.dangling ?? "—"}
+          </strong>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>Total hosts</small>
+          <strong className="gauge-num">{s.hosts ?? "—"}</strong>
+        </div>
+      </div>
+      <section className="panel table-panel" style={{ marginTop: 16 }}>
+        <DataTable
+          rows={data?.hosts || []}
+          columns={[
+            {
+              key: "host",
+              label: "Host",
+              render: (r: any) => (
+                <strong className="mono table-strong">{r.host}</strong>
+              ),
+            },
+            {
+              key: "resolved",
+              label: "Resolution",
+              render: (r: any) => (
+                <Badge
+                  value={r.resolved ? "resolved" : "dangling"}
+                  kind={r.resolved ? "status" : "severity"}
+                />
+              ),
+            },
+            {
+              key: "records",
+              label: "Records",
+              render: (r: any) => (
+                <span className="mono muted-text">
+                  {(r.records || []).map((x: any) => x.value).join(", ") || "—"}
+                </span>
+              ),
+            },
+          ]}
+          emptyTitle="No DNS data"
+          emptyDetail="Click “Resolve hosts” to resolve your known assets."
+        />
+      </section>
+    </>
+  );
+}
+
+function ScanHealthPage({
+  data,
+  onRefresh,
+  onNavigate,
+}: {
+  data: any;
+  onRefresh: () => void;
+  onNavigate: (v: View) => void;
+}) {
+  if (!data)
+    return (
+      <>
+        <PageHeader
+          title="Scan Health"
+          subtitle="Operational health of scans, schedules and intelligence feeds"
+          right={
+            <button className="button button-quiet" onClick={onRefresh}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          }
+        />
+        <EmptyState title="Loading…" detail="" icon={Activity} />
+      </>
+    );
+  const j = data.jobs_7d;
+  const rateClass =
+    j.success_rate == null
+      ? ""
+      : j.success_rate >= 80
+        ? ""
+        : "low";
+  return (
+    <>
+      <PageHeader
+        title="Scan Health"
+        subtitle="Operational health of scans, schedules and intelligence feeds (last 7 days)"
+        right={
+          <>
+            <button
+              className="button button-quiet"
+              onClick={() => onNavigate("Scan Management")}
+            >
+              <Terminal size={14} /> Scans
+            </button>
+            <button className="button button-quiet" onClick={onRefresh}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </>
+        }
+      />
+      <div className="coverage-kpis">
+        <div className="panel coverage-gauge">
+          <small>Success rate (7d)</small>
+          <strong className={cn("gauge-num", rateClass)}>
+            {j.success_rate == null ? "—" : `${j.success_rate}%`}
+          </strong>
+          <small>
+            {j.completed} ok · {j.failed} failed · {j.total} total
+          </small>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>Running now</small>
+          <strong className="gauge-num">{data.running.length}</strong>
+          <small>{data.stuck.length} stuck &gt;3h</small>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>Schedules</small>
+          <strong className={cn("gauge-num", data.schedules.overdue > 0 && "low")}>
+            {data.schedules.enabled}
+          </strong>
+          <small>{data.schedules.overdue} overdue</small>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>Intel feeds</small>
+          <strong className={cn("gauge-num", data.sources.stale > 0 && "low")}>
+            {data.sources.total - data.sources.stale}/{data.sources.total}
+          </strong>
+          <small>
+            {data.sources.stale} stale · replay{" "}
+            {data.last_replay_at ? timeAgo(data.last_replay_at) : "never"}
+          </small>
+        </div>
+      </div>
+      {data.stuck.length > 0 && (
+        <div className="callout" style={{ marginTop: 14 }}>
+          <AlertTriangle size={16} />
+          <span>
+            {data.stuck.length} scan(s) running longer than 3 hours — they may be
+            stuck.
+          </span>
+        </div>
+      )}
+      <section className="panel table-panel" style={{ marginTop: 14 }}>
+        <div className="panel-heading">
+          <h3>Running jobs</h3>
+        </div>
+        <DataTable
+          rows={data.running}
+          columns={[
+            {
+              key: "id",
+              label: "Job",
+              render: (r: any) => <span className="mono">#{r.id}</span>,
+            },
+            {
+              key: "job_type",
+              label: "Type",
+              render: (r: any) => displayType(r.job_type),
+            },
+            { key: "target", label: "Target" },
+            {
+              key: "started_at",
+              label: "Started",
+              render: (r: any) => (r.started_at ? timeAgo(r.started_at) : "—"),
+            },
+          ]}
+          emptyTitle="No running scans"
+          emptyDetail="All scan workers are idle."
+        />
+      </section>
+      <section className="panel table-panel" style={{ marginTop: 14 }}>
+        <div className="panel-heading">
+          <h3>Recent failures</h3>
+        </div>
+        <DataTable
+          rows={data.recent_failures}
+          columns={[
+            {
+              key: "created_at",
+              label: "When",
+              render: (r: any) => timeAgo(r.created_at),
+            },
+            {
+              key: "job_type",
+              label: "Type",
+              render: (r: any) => displayType(r.job_type),
+            },
+            { key: "target", label: "Target" },
+            {
+              key: "error_message",
+              label: "Error",
+              render: (r: any) => (
+                <span className="muted-text">{r.error_message || "—"}</span>
+              ),
+            },
+          ]}
+          emptyTitle="No recent failures"
+          emptyDetail="No failed scans in recent history."
+        />
+      </section>
+      <section className="panel table-panel" style={{ marginTop: 14 }}>
+        <div className="panel-heading">
+          <h3>Intelligence feeds</h3>
+        </div>
+        <DataTable
+          rows={data.sources.list}
+          columns={[
+            { key: "name", label: "Source" },
+            {
+              key: "status",
+              label: "Status",
+              render: (r: any) => (
+                <Badge
+                  value={r.stale ? "stale" : r.enabled ? "ok" : "disabled"}
+                  kind={r.stale ? "severity" : "status"}
+                />
+              ),
+            },
+            {
+              key: "last_success_at",
+              label: "Last success",
+              render: (r: any) =>
+                r.last_success_at ? timeAgo(r.last_success_at) : "never",
+            },
+            { key: "records_added", label: "Records" },
+            {
+              key: "error_message",
+              label: "Error",
+              render: (r: any) => (
+                <span className="muted-text">{r.error_message || "—"}</span>
+              ),
+            },
+          ]}
+          emptyTitle="No feeds"
+          emptyDetail="No intelligence sources configured."
+        />
+      </section>
+    </>
+  );
+}
+
+function RegistryPage({
+  data,
+  onRefresh,
+}: {
+  data: any;
+  onRefresh: () => void;
+}) {
+  const [tab, setTab] = useState<"hosts" | "services" | "technologies">("hosts");
+  const [query, setQuery] = useState("");
+  const s = data?.summary || {};
+  const filt = (arr: any[], fields: string[]) =>
+    (arr || []).filter((x) =>
+      fields
+        .map((f) => String(x[f] || ""))
+        .join(" ")
+        .toLowerCase()
+        .includes(query.toLowerCase()),
+    );
+  return (
+    <>
+      <PageHeader
+        title="Object Registry"
+        subtitle="Deduplicated catalogue of every host, service and technology observed across the attack surface"
+        right={
+          <button className="button button-quiet" onClick={onRefresh}>
+            <RefreshCw size={14} /> Refresh
+          </button>
+        }
+      />
+      <div className="tabs">
+        {(["hosts", "services", "technologies"] as const).map((t) => (
+          <button
+            key={t}
+            className={tab === t ? "selected" : ""}
+            onClick={() => setTab(t)}
+          >
+            {displayType(t)} ({s[t] ?? 0})
+          </button>
+        ))}
+      </div>
+      <div className="toolbar inline-toolbar">
+        <div className="search-box">
+          <Search size={14} />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`Search ${tab}`}
+          />
+        </div>
+      </div>
+      <section className="panel table-panel">
+        {tab === "hosts" && (
+          <DataTable
+            rows={filt(data?.hosts, ["name", "ip_address"])}
+            columns={[
+              {
+                key: "name",
+                label: "Host",
+                render: (r: any) => (
+                  <strong className="mono table-strong">{r.name}</strong>
+                ),
+              },
+              {
+                key: "ip_address",
+                label: "IP",
+                render: (r: any) => (
+                  <span className="mono">{r.ip_address || "—"}</span>
+                ),
+              },
+              {
+                key: "kind",
+                label: "Source",
+                render: (r: any) => <Badge value={r.kind} kind="status" />,
+              },
+              {
+                key: "asset_type",
+                label: "Type",
+                render: (r: any) => displayType(r.asset_type),
+              },
+              {
+                key: "last_seen",
+                label: "Last seen",
+                render: (r: any) => (r.last_seen ? timeAgo(r.last_seen) : "—"),
+              },
+            ]}
+            emptyTitle="No hosts"
+            emptyDetail="Run discovery to populate the registry."
+          />
+        )}
+        {tab === "services" && (
+          <DataTable
+            rows={filt(data?.services, ["product", "version"])}
+            columns={[
+              {
+                key: "product",
+                label: "Product",
+                render: (r: any) => (
+                  <strong className="table-strong">{r.product}</strong>
+                ),
+              },
+              {
+                key: "version",
+                label: "Version",
+                render: (r: any) => (
+                  <span className="mono">{r.version || "—"}</span>
+                ),
+              },
+              {
+                key: "count",
+                label: "Occurrences",
+                render: (r: any) => r.count,
+              },
+              {
+                key: "kinds",
+                label: "Source",
+                render: (r: any) => (r.kinds || []).join(", "),
+              },
+              {
+                key: "hosts",
+                label: "Sample hosts",
+                render: (r: any) => (
+                  <span className="muted-text mono">
+                    {(r.hosts || []).slice(0, 5).join(", ")}
+                  </span>
+                ),
+              },
+            ]}
+            emptyTitle="No services"
+            emptyDetail="Service versions appear here after scans."
+          />
+        )}
+        {tab === "technologies" && (
+          <DataTable
+            rows={filt(data?.technologies, ["product", "version", "vendor"])}
+            columns={[
+              {
+                key: "product",
+                label: "Technology",
+                render: (r: any) => (
+                  <strong className="table-strong">{r.product}</strong>
+                ),
+              },
+              {
+                key: "version",
+                label: "Version",
+                render: (r: any) => (
+                  <span className="mono">{r.version || "—"}</span>
+                ),
+              },
+              { key: "vendor", label: "Vendor" },
+              { key: "count", label: "Occurrences" },
+            ]}
+            emptyTitle="No technologies"
+            emptyDetail="Detected technologies appear here after web discovery."
+          />
+        )}
+      </section>
+    </>
+  );
+}
+
+function CoveragePage({
+  data,
+  onRefresh,
+  onNavigate,
+}: {
+  data: any;
+  onRefresh: () => void;
+  onNavigate: (v: View) => void;
+}) {
+  if (!data)
+    return (
+      <>
+        <PageHeader
+          title="Coverage"
+          subtitle="Scan and assessment coverage across your attack surface"
+          right={
+            <button className="button button-quiet" onClick={onRefresh}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          }
+        />
+        <EmptyState
+          title="Loading coverage…"
+          detail="Aggregating scan and assessment history."
+          icon={Gauge}
+        />
+      </>
+    );
+  const stateBadge = (s: string) =>
+    s === "never" ? "severity" : s === "stale" ? "severity" : "status";
+  const bar = (c: any) => {
+    const t = Math.max(1, c.groups_total ?? c.scopes_total ?? 1);
+    return (
+      <div className="coverage-bar">
+        <span className="seg current" style={{ flex: c.current }} />
+        <span className="seg stale" style={{ flex: c.stale }} />
+        <span className="seg never" style={{ flex: c.never }} />
+        <span className="seg empty" style={{ flex: Math.max(0, t - c.current - c.stale - c.never) }} />
+      </div>
+    );
+  };
+  return (
+    <>
+      <PageHeader
+        title="Coverage"
+        subtitle={`How much of your attack surface is actively scanned (stale = not scanned in ${data.stale_days} days)`}
+        right={
+          <button className="button button-quiet" onClick={onRefresh}>
+            <RefreshCw size={14} /> Refresh
+          </button>
+        }
+      />
+      <div className="coverage-kpis">
+        <div className="panel coverage-gauge">
+          <small>Overall coverage</small>
+          <strong className={cn("gauge-num", data.overall_coverage_pct < 50 && "low")}>
+            {data.overall_coverage_pct}%
+          </strong>
+          <small>{data.web.groups_total + data.network.scopes_total} scopes total</small>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>Web asset groups</small>
+          <strong className={cn("gauge-num", data.web.coverage_pct < 50 && "low")}>
+            {data.web.coverage_pct}%
+          </strong>
+          {bar(data.web)}
+          <small>
+            {data.web.current} current · {data.web.stale} stale · {data.web.never} never
+          </small>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>Network scopes</small>
+          <strong className={cn("gauge-num", data.network.coverage_pct < 50 && "low")}>
+            {data.network.coverage_pct}%
+          </strong>
+          {bar(data.network)}
+          <small>
+            {data.network.current} current · {data.network.stale} stale ·{" "}
+            {data.network.never} never
+          </small>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>Assets</small>
+          <strong className="gauge-num">{data.assets.total}</strong>
+          <small>
+            {data.assets.stale} stale · {data.assets.with_findings} with findings ·{" "}
+            {data.assets.with_cves} with CVEs
+          </small>
+        </div>
+      </div>
+      <section className="panel table-panel" style={{ marginTop: 18 }}>
+        <div className="panel-heading">
+          <h3>
+            <Layers3 size={15} className="heading-icon" /> Web asset groups
+          </h3>
+          <button
+            className="button button-quiet button-sm"
+            onClick={() => onNavigate("Asset Groups")}
+          >
+            Open Asset Groups
+          </button>
+        </div>
+        <DataTable
+          rows={data.web.groups}
+          columns={[
+            { key: "name", label: "Group" },
+            {
+              key: "criticality",
+              label: "Criticality",
+              render: (r: any) => displayType(r.criticality),
+            },
+            {
+              key: "last_scan",
+              label: "Last scan",
+              render: (r: any) =>
+                r.last_scan ? `${r.days_ago}d ago` : "never scanned",
+            },
+            {
+              key: "state",
+              label: "Coverage",
+              render: (r: any) => (
+                <Badge value={r.state} kind={stateBadge(r.state)} />
+              ),
+            },
+          ]}
+          emptyTitle="No asset groups"
+          emptyDetail="Create and scan asset groups to build coverage."
+        />
+      </section>
+      <section className="panel table-panel" style={{ marginTop: 16 }}>
+        <div className="panel-heading">
+          <h3>
+            <Network size={15} className="heading-icon" /> Network scopes
+          </h3>
+          <button
+            className="button button-quiet button-sm"
+            onClick={() => onNavigate("Network")}
+          >
+            Open Network
+          </button>
+        </div>
+        <DataTable
+          rows={data.network.scopes}
+          columns={[
+            { key: "name", label: "Scope" },
+            {
+              key: "cidr",
+              label: "Range",
+              render: (r: any) => (
+                <span className="mono">{r.cidr || "—"}</span>
+              ),
+            },
+            {
+              key: "last_assessment",
+              label: "Last assessment",
+              render: (r: any) =>
+                r.last_assessment ? `${r.days_ago}d ago` : "never assessed",
+            },
+            {
+              key: "state",
+              label: "Coverage",
+              render: (r: any) => (
+                <Badge value={r.state} kind={stateBadge(r.state)} />
+              ),
+            },
+          ]}
+          emptyTitle="No authorized scopes"
+          emptyDetail="Authorize a network scope to track its coverage."
+        />
+      </section>
+    </>
+  );
+}
+
+function SlaPage({
+  data,
+  onRefresh,
+  onOpenFindings,
+}: {
+  data: any;
+  onRefresh: () => void;
+  onOpenFindings: () => void;
+}) {
+  if (!data)
+    return (
+      <>
+        <PageHeader
+          title="SLA & Remediation"
+          subtitle="Remediation deadlines and overdue findings by severity"
+          right={
+            <button className="button button-quiet" onClick={onRefresh}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          }
+        />
+        <EmptyState title="Loading…" detail="" icon={Gauge} />
+      </>
+    );
+  const s = data.summary;
+  const sev = ["critical", "high", "medium", "low", "informational"];
+  return (
+    <>
+      <PageHeader
+        title="SLA & Remediation"
+        subtitle="Remediation deadlines by severity (critical 7d · high 14d · medium 30d · low 60d) and overdue tracking"
+        right={
+          <button className="button button-quiet" onClick={onRefresh}>
+            <RefreshCw size={14} /> Refresh
+          </button>
+        }
+      />
+      <div className="coverage-kpis">
+        <div className="panel coverage-gauge">
+          <small>Open findings</small>
+          <strong className="gauge-num">{s.open}</strong>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>Overdue</small>
+          <strong className={cn("gauge-num", s.overdue > 0 && "low")}>
+            {s.overdue}
+          </strong>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>Due ≤3 days</small>
+          <strong className={cn("gauge-num", s.due_soon > 0 && "low")}>
+            {s.due_soon}
+          </strong>
+        </div>
+        <div className="panel coverage-gauge">
+          <small>MTTR</small>
+          <strong className="gauge-num">
+            {s.mttr_days == null ? "—" : `${s.mttr_days}d`}
+          </strong>
+          <small>{s.resolved_count} resolved</small>
+        </div>
+      </div>
+      <section className="panel table-panel" style={{ marginTop: 16 }}>
+        <div className="panel-heading">
+          <h3>By severity</h3>
+        </div>
+        <DataTable
+          rows={sev
+            .filter((k) => data.by_severity[k])
+            .map((k) => ({ severity: k, ...data.by_severity[k], sla: data.sla_days[k] }))}
+          columns={[
+            {
+              key: "severity",
+              label: "Severity",
+              render: (r: any) => <Badge value={r.severity} kind="severity" />,
+            },
+            {
+              key: "sla",
+              label: "SLA",
+              render: (r: any) => (r.sla ? `${r.sla} days` : "—"),
+            },
+            { key: "total", label: "Open" },
+            {
+              key: "overdue",
+              label: "Overdue",
+              render: (r: any) => (
+                <span className={cn(r.overdue > 0 && "cvss-num critical")}>
+                  {r.overdue}
+                </span>
+              ),
+            },
+          ]}
+          emptyTitle="No open findings"
+          emptyDetail="Nothing is currently open."
+        />
+      </section>
+      <section className="panel table-panel" style={{ marginTop: 16 }}>
+        <div className="panel-heading">
+          <h3>Overdue findings</h3>
+          <button
+            className="button button-quiet button-sm"
+            onClick={onOpenFindings}
+          >
+            Open All Findings
+          </button>
+        </div>
+        <DataTable
+          rows={data.overdue_items}
+          columns={[
+            {
+              key: "severity",
+              label: "Severity",
+              render: (r: any) => <Badge value={r.severity} kind="severity" />,
+            },
+            { key: "title", label: "Finding" },
+            {
+              key: "assignee",
+              label: "Assignee",
+              render: (r: any) => r.assignee || <span className="muted-text">unassigned</span>,
+            },
+            {
+              key: "age_days",
+              label: "Age",
+              render: (r: any) => `${r.age_days}d`,
+            },
+            {
+              key: "ticket_url",
+              label: "Ticket",
+              render: (r: any) =>
+                r.ticket_url ? (
+                  <a href={r.ticket_url} target="_blank" rel="noreferrer">
+                    open
+                  </a>
+                ) : (
+                  <span className="muted-text">—</span>
+                ),
+            },
+          ]}
+          emptyTitle="Nothing overdue"
+          emptyDetail="All open findings are within their SLA."
+        />
+      </section>
+    </>
+  );
+}
+
+function TicketingPage({
+  notify,
+}: {
+  notify: (s: string, type?: "success" | "error") => void;
+}) {
+  const [items, setItems] = useState<any[]>([]);
+  const [editing, setEditing] = useState<any>(null);
+  const blank = { name: "", provider: "webhook", config: {} as any, enabled: true };
+  const load = async () => {
+    try {
+      setItems(await api<any[]>("/api/v1/ticketing/integrations"));
+    } catch (e: any) {
+      notify(e.message, "error");
+    }
+  };
+  useEffect(() => {
+    load();
+  }, []);
+  const setCfg = (k: string, v: any) =>
+    setEditing((f: any) => ({ ...f, config: { ...f.config, [k]: v } }));
+  const save = async () => {
+    if (!editing?.name?.trim()) return;
+    try {
+      const body = JSON.stringify(editing);
+      if (editing.id)
+        await api(`/api/v1/ticketing/integrations/${editing.id}`, {
+          method: "PUT",
+          body,
+        });
+      else
+        await api("/api/v1/ticketing/integrations", { method: "POST", body });
+      setEditing(null);
+      notify("Integration saved");
+      load();
+    } catch (e: any) {
+      notify(e.message, "error");
+    }
+  };
+  const remove = async (id: number) => {
+    try {
+      await api(`/api/v1/ticketing/integrations/${id}`, { method: "DELETE" });
+      notify("Integration deleted");
+      load();
+    } catch (e: any) {
+      notify(e.message, "error");
+    }
+  };
+  return (
+    <>
+      <PageHeader
+        title="Ticketing"
+        subtitle="Push findings to your issue tracker (generic webhook, GitHub Issues or Jira). Create tickets from the Findings page."
+        right={
+          <>
+            <button
+              className="button button-primary"
+              onClick={() => setEditing({ ...blank })}
+            >
+              <Plus size={14} /> Add integration
+            </button>
+            <button className="button button-quiet" onClick={load}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </>
+        }
+      />
+      {!items.length ? (
+        <EmptyState
+          title="No ticketing integration"
+          detail="Add a GitHub, Jira or generic webhook integration to file findings as tickets."
+          icon={Send}
+        />
+      ) : (
+        <div className="channel-grid">
+          {items.map((c) => (
+            <div className="panel channel-card" key={c.id}>
+              <div className="channel-head">
+                <div>
+                  <strong>{c.name}</strong>
+                  <Badge value={c.provider} kind="status" />
+                </div>
+                <span
+                  className={cn("health-dot", c.enabled ? "good" : "idle")}
+                />
+              </div>
+              <small className="channel-target mono">
+                {c.provider === "github"
+                  ? c.config.repo || "(no repo)"
+                  : c.provider === "jira"
+                    ? `${c.config.base_url || ""} · ${c.config.project_key || ""}`
+                    : c.config.url || "(no URL)"}
+              </small>
+              {c.last_status && (
+                <small className="cell-sub">Last: {c.last_status}</small>
+              )}
+              <div className="channel-actions">
+                <button
+                  className="button button-quiet button-sm"
+                  onClick={() =>
+                    setEditing({ ...c, config: { ...(c.config || {}), token: "" } })
+                  }
+                >
+                  <Settings2 size={13} /> Edit
+                </button>
+                <button
+                  className="button button-quiet button-sm danger"
+                  onClick={() => remove(c.id)}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {editing && (
+        <Modal
+          title={editing.id ? "Edit integration" : "Add integration"}
+          subtitle="Credentials are stored for your own tracker and never exposed back."
+          onClose={() => setEditing(null)}
+        >
+          <div className="form-body">
+            <label>
+              Name
+              <input
+                value={editing.name}
+                onChange={(e) =>
+                  setEditing({ ...editing, name: e.target.value })
+                }
+              />
+            </label>
+            <label>
+              Provider
+              <select
+                value={editing.provider}
+                onChange={(e) =>
+                  setEditing({ ...editing, provider: e.target.value })
+                }
+              >
+                <option value="webhook">Generic webhook</option>
+                <option value="github">GitHub Issues</option>
+                <option value="jira">Jira</option>
+              </select>
+            </label>
+            {editing.provider === "webhook" && (
+              <label>
+                Webhook URL
+                <input
+                  value={editing.config.url || ""}
+                  onChange={(e) => setCfg("url", e.target.value)}
+                  placeholder="https://…"
+                />
+              </label>
+            )}
+            {editing.provider === "github" && (
+              <div className="smtp-grid">
+                <label>
+                  Repository (owner/name)
+                  <input
+                    value={editing.config.repo || ""}
+                    onChange={(e) => setCfg("repo", e.target.value)}
+                    placeholder="acme/infra"
+                  />
+                </label>
+                <label>
+                  Token
+                  <input
+                    type="password"
+                    value={editing.config.token || ""}
+                    onChange={(e) => setCfg("token", e.target.value)}
+                    placeholder={editing.id ? "(unchanged)" : ""}
+                  />
+                </label>
+              </div>
+            )}
+            {editing.provider === "jira" && (
+              <div className="smtp-grid">
+                <label>
+                  Base URL
+                  <input
+                    value={editing.config.base_url || ""}
+                    onChange={(e) => setCfg("base_url", e.target.value)}
+                    placeholder="https://acme.atlassian.net"
+                  />
+                </label>
+                <label>
+                  Project key
+                  <input
+                    value={editing.config.project_key || ""}
+                    onChange={(e) => setCfg("project_key", e.target.value)}
+                    placeholder="SEC"
+                  />
+                </label>
+                <label>
+                  Email
+                  <input
+                    value={editing.config.email || ""}
+                    onChange={(e) => setCfg("email", e.target.value)}
+                  />
+                </label>
+                <label>
+                  API token
+                  <input
+                    type="password"
+                    value={editing.config.token || ""}
+                    onChange={(e) => setCfg("token", e.target.value)}
+                    placeholder={editing.id ? "(unchanged)" : ""}
+                  />
+                </label>
+              </div>
+            )}
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={editing.enabled}
+                onChange={(e) =>
+                  setEditing({ ...editing, enabled: e.target.checked })
+                }
+              />
+              Enabled
+            </label>
+            <div className="modal-actions">
+              <button
+                className="button button-quiet"
+                onClick={() => setEditing(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className="button button-primary"
+                disabled={!editing.name.trim()}
+                onClick={save}
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function NotificationsPage({
+  notify,
+}: {
+  notify: (s: string, type?: "success" | "error") => void;
+}) {
+  const [channels, setChannels] = useState<any[]>([]);
+  const [logs, setLogs] = useState<any[]>([]);
+  const [events, setEvents] = useState<any[]>([]);
+  const [editing, setEditing] = useState<any>(null);
+  const blank = {
+    name: "",
+    channel_type: "webhook",
+    target: "",
+    events: [] as string[],
+    config: {} as any,
+    enabled: true,
+  };
+  const load = async () => {
+    try {
+      const [c, l, e] = await Promise.all([
+        api<any[]>("/api/v1/notifications/channels"),
+        api<any[]>("/api/v1/notifications/logs"),
+        api<any[]>("/api/v1/notifications/events"),
+      ]);
+      setChannels(c);
+      setLogs(l);
+      setEvents(e);
+    } catch (err: any) {
+      notify(err.message, "error");
+    }
+  };
+  useEffect(() => {
+    load();
+  }, []);
+  const save = async () => {
+    if (!editing?.name?.trim()) return;
+    try {
+      const body = JSON.stringify(editing);
+      if (editing.id) {
+        await api(`/api/v1/notifications/channels/${editing.id}`, {
+          method: "PUT",
+          body,
+        });
+      } else {
+        await api("/api/v1/notifications/channels", { method: "POST", body });
+      }
+      setEditing(null);
+      notify("Channel saved");
+      load();
+    } catch (e: any) {
+      notify(e.message, "error");
+    }
+  };
+  const remove = async (id: number) => {
+    try {
+      await api(`/api/v1/notifications/channels/${id}`, { method: "DELETE" });
+      notify("Channel deleted");
+      load();
+    } catch (e: any) {
+      notify(e.message, "error");
+    }
+  };
+  const test = async (id: number) => {
+    try {
+      const r = await api<any>(`/api/v1/notifications/channels/${id}/test`, {
+        method: "POST",
+      });
+      notify(
+        r.ok ? `Test sent: ${r.detail}` : `Test failed: ${r.detail}`,
+        r.ok ? "success" : "error",
+      );
+      load();
+    } catch (e: any) {
+      notify(e.message, "error");
+    }
+  };
+  const toggleEvent = (k: string) =>
+    setEditing((f: any) => ({
+      ...f,
+      events: f.events.includes(k)
+        ? f.events.filter((x: string) => x !== k)
+        : [...f.events, k],
+    }));
+  const setCfg = (k: string, v: any) =>
+    setEditing((f: any) => ({ ...f, config: { ...f.config, [k]: v } }));
+  return (
+    <>
+      <PageHeader
+        title="Notifications"
+        subtitle="Send high-signal alerts (new CISA KEV, new critical CVE, new exposure) to webhook, Slack or email"
+        right={
+          <>
+            <button
+              className="button button-primary"
+              onClick={() => setEditing({ ...blank })}
+            >
+              <Plus size={14} /> Add channel
+            </button>
+            <button className="button button-quiet" onClick={load}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </>
+        }
+      />
+      {!channels.length ? (
+        <EmptyState
+          title="No notification channels"
+          detail="Add a webhook, Slack or email channel to receive alerts when new KEV/critical CVEs or exposures appear."
+          icon={Bell}
+        />
+      ) : (
+        <div className="channel-grid">
+          {channels.map((c) => (
+            <div className="panel channel-card" key={c.id}>
+              <div className="channel-head">
+                <div>
+                  <strong>{c.name}</strong>
+                  <Badge value={c.channel_type} kind="status" />
+                </div>
+                <span
+                  className={cn("health-dot", c.enabled ? "good" : "idle")}
+                  title={c.enabled ? "Enabled" : "Disabled"}
+                />
+              </div>
+              <small className="channel-target mono">
+                {c.channel_type === "email"
+                  ? c.target || "(no recipients)"
+                  : c.target || "(no URL)"}
+              </small>
+              <div className="channel-events">
+                {(c.events?.length ? c.events : ["all events"]).map(
+                  (e: string) => (
+                    <span className="factor-chip" key={e}>
+                      {events.find((x) => x.key === e)?.label || e}
+                    </span>
+                  ),
+                )}
+              </div>
+              {c.last_status && (
+                <small className="cell-sub">Last: {c.last_status}</small>
+              )}
+              <div className="channel-actions">
+                <button
+                  className="button button-quiet button-sm"
+                  onClick={() => test(c.id)}
+                >
+                  <Send size={13} /> Test
+                </button>
+                <button
+                  className="button button-quiet button-sm"
+                  onClick={() =>
+                    setEditing({
+                      ...c,
+                      config: { ...(c.config || {}), smtp_password: "" },
+                    })
+                  }
+                >
+                  <Settings2 size={13} /> Edit
+                </button>
+                <button
+                  className="button button-quiet button-sm danger"
+                  onClick={() => remove(c.id)}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      <section className="panel table-panel" style={{ marginTop: 20 }}>
+        <div className="panel-heading">
+          <h3>
+            <FileText size={15} className="heading-icon" /> Delivery log
+          </h3>
+        </div>
+        <DataTable
+          rows={logs}
+          columns={[
+            {
+              key: "created_at",
+              label: "Time",
+              render: (r: any) => timeAgo(r.created_at),
+            },
+            { key: "channel_name", label: "Channel" },
+            {
+              key: "event_type",
+              label: "Event",
+              render: (r: any) => displayType(r.event_type),
+            },
+            {
+              key: "status",
+              label: "Status",
+              render: (r: any) => (
+                <Badge
+                  value={r.status}
+                  kind={r.status === "failed" ? "severity" : "status"}
+                />
+              ),
+            },
+            { key: "detail", label: "Detail" },
+          ]}
+          emptyTitle="No deliveries yet"
+          emptyDetail="Sent and failed alerts will appear here."
+        />
+      </section>
+      {editing && (
+        <Modal
+          title={editing.id ? "Edit channel" : "Add channel"}
+          subtitle="Alerts are sent only to destinations you configure here."
+          onClose={() => setEditing(null)}
+        >
+          <div className="form-body">
+            <label>
+              Name
+              <input
+                value={editing.name}
+                onChange={(e) =>
+                  setEditing({ ...editing, name: e.target.value })
+                }
+                placeholder="SOC Slack / On-call email"
+              />
+            </label>
+            <label>
+              Channel type
+              <select
+                value={editing.channel_type}
+                onChange={(e) =>
+                  setEditing({ ...editing, channel_type: e.target.value })
+                }
+              >
+                <option value="webhook">Generic webhook (JSON)</option>
+                <option value="slack">Slack webhook</option>
+                <option value="email">Email (SMTP)</option>
+              </select>
+            </label>
+            <label>
+              {editing.channel_type === "email"
+                ? "Recipients (comma-separated)"
+                : "Webhook URL"}
+              <input
+                value={editing.target}
+                onChange={(e) =>
+                  setEditing({ ...editing, target: e.target.value })
+                }
+                placeholder={
+                  editing.channel_type === "email"
+                    ? "soc@example.com, oncall@example.com"
+                    : "https://hooks.slack.com/services/…"
+                }
+              />
+            </label>
+            {editing.channel_type === "email" && (
+              <div className="smtp-grid">
+                <label>
+                  SMTP host
+                  <input
+                    value={editing.config.smtp_host || ""}
+                    onChange={(e) => setCfg("smtp_host", e.target.value)}
+                  />
+                </label>
+                <label>
+                  Port
+                  <input
+                    type="number"
+                    value={editing.config.smtp_port || ""}
+                    onChange={(e) => setCfg("smtp_port", e.target.value)}
+                    placeholder="587"
+                  />
+                </label>
+                <label>
+                  Username
+                  <input
+                    value={editing.config.smtp_user || ""}
+                    onChange={(e) => setCfg("smtp_user", e.target.value)}
+                  />
+                </label>
+                <label>
+                  Password
+                  <input
+                    type="password"
+                    value={editing.config.smtp_password || ""}
+                    onChange={(e) => setCfg("smtp_password", e.target.value)}
+                    placeholder={editing.id ? "(unchanged)" : ""}
+                  />
+                </label>
+                <label>
+                  From address
+                  <input
+                    value={editing.config.from || ""}
+                    onChange={(e) => setCfg("from", e.target.value)}
+                  />
+                </label>
+                <label className="checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={!!editing.config.smtp_ssl}
+                    onChange={(e) => setCfg("smtp_ssl", e.target.checked)}
+                  />
+                  Use SSL (port 465)
+                </label>
+              </div>
+            )}
+            <div className="form-field">
+              <span className="form-label">Alert on</span>
+              <div className="event-checks">
+                {events.map((ev) => (
+                  <label className="checkbox-label" key={ev.key}>
+                    <input
+                      type="checkbox"
+                      checked={editing.events.includes(ev.key)}
+                      onChange={() => toggleEvent(ev.key)}
+                    />
+                    {ev.label}
+                  </label>
+                ))}
+              </div>
+              <small className="cell-sub">
+                Leave all unchecked to receive every event type.
+              </small>
+            </div>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={editing.enabled}
+                onChange={(e) =>
+                  setEditing({ ...editing, enabled: e.target.checked })
+                }
+              />
+              Enabled
+            </label>
+            <div className="modal-actions">
+              <button
+                className="button button-quiet"
+                onClick={() => setEditing(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className="button button-primary"
+                disabled={!editing.name.trim()}
+                onClick={save}
+              >
+                Save channel
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function NewCvesPage({
+  data,
+  role,
+  onRefresh,
+  notify,
+}: {
+  data: any;
+  role: string;
+  onRefresh: () => void;
+  notify: (s: string, type?: "success" | "error") => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
+  const canRun = ["admin", "analyst", "network_operator"].includes(role);
+  const s = data?.summary;
+  const items: any[] = data?.new_cves || [];
+  const rows = items.filter((c) =>
+    `${c.asset} ${c.ip_address} ${c.cve_id} ${c.title}`
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
+  const run = async () => {
+    setBusy(true);
+    try {
+      const r = await api<any>("/api/v1/cve-replay", { method: "POST" });
+      notify(
+        `Replay done: ${r.summary.new_matches} new matches (${r.summary.new_unique_cves} CVEs, ${r.summary.new_kev} KEV) across ${r.summary.assets_reviewed} assets + ${r.summary.devices_reviewed} devices`,
+      );
+      onRefresh();
+    } catch (e: any) {
+      notify(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <PageHeader
+        title="New CVEs"
+        subtitle="Re-correlate existing inventory with the latest catalogue (no re-scan) to surface newly-published CVEs on known assets"
+        right={
+          <>
+            {canRun && (
+              <button
+                className="button button-primary"
+                disabled={busy}
+                onClick={run}
+              >
+                <Zap size={14} className={busy ? "spin" : ""} />{" "}
+                {busy ? "Replaying…" : "Replay now"}
+              </button>
+            )}
+            <button className="button button-quiet" onClick={onRefresh}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </>
+        }
+      />
+      {!s ? (
+        <EmptyState
+          title="No replay has run yet"
+          detail={
+            canRun
+              ? "Click “Replay now” to re-check your inventory against the current CVE catalogue. This also runs automatically after each scheduled intelligence sync."
+              : "No replay has run yet. It runs automatically after each scheduled intelligence sync."
+          }
+          icon={Zap}
+        />
+      ) : (
+        <>
+          <div className="snmp-hero">
+            <div className="snmp-kpi">
+              <small>New matches</small>
+              <strong>{s.new_matches}</strong>
+            </div>
+            <div className="snmp-kpi">
+              <small>New unique CVEs</small>
+              <strong>{s.new_unique_cves}</strong>
+            </div>
+            <div className="snmp-kpi danger">
+              <small>New KEV</small>
+              <strong>{s.new_kev}</strong>
+            </div>
+            <div className="snmp-kpi wide">
+              <small>
+                Last replay{" "}
+                {s.ran_at ? `· ${new Date(s.ran_at).toLocaleString()}` : ""}
+              </small>
+              <div className="community-list">
+                <span className="community-chip big">
+                  {s.assets_reviewed} web assets · {s.devices_reviewed} devices
+                  reviewed
+                </span>
+                <span className="community-chip big">
+                  <Zap size={13} />
+                  {s.new_exploit} with public exploit
+                </span>
+              </div>
+            </div>
+          </div>
+          <div className="toolbar inline-toolbar">
+            <div className="search-box">
+              <Search size={14} />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search asset, IP or CVE"
+              />
+            </div>
+            <div className="toolbar-meta">{rows.length} new CVE matches</div>
+          </div>
+          <section className="panel table-panel">
+            <DataTable
+              rows={rows}
+              columns={[
+                {
+                  key: "severity",
+                  label: "Severity",
+                  render: (r: any) => (
+                    <Badge value={r.severity} kind="severity" />
+                  ),
+                },
+                {
+                  key: "cve_id",
+                  label: "CVE",
+                  render: (r: any) => (
+                    <div className="truncate-cell">
+                      <strong className="mono table-strong">{r.cve_id}</strong>
+                      <small className="cell-sub">{r.title}</small>
+                    </div>
+                  ),
+                },
+                {
+                  key: "asset",
+                  label: "Affected asset",
+                  render: (r: any) => (
+                    <div className="affected-cell">
+                      <span className="mono">{r.asset}</span>
+                      {r.ip_address && r.ip_address !== r.asset && (
+                        <small className="mono cell-sub">{r.ip_address}</small>
+                      )}
+                      <small className="cell-sub">{displayType(r.kind)}</small>
+                    </div>
+                  ),
+                },
+                {
+                  key: "cvss_score",
+                  label: "CVSS",
+                  render: (r: any) => (
+                    <span className={cn("cvss-num", r.severity)}>
+                      {r.cvss_score ?? "—"}
+                    </span>
+                  ),
+                },
+                {
+                  key: "signals",
+                  label: "Signals",
+                  render: (r: any) => (
+                    <div className="signal-row">
+                      {r.is_kev && <span className="signal kev">KEV</span>}
+                      {r.exploit_available && (
+                        <span className="signal exploit">Exploit</span>
+                      )}
+                      {r.epss_score != null && (
+                        <span className="signal">
+                          EPSS {(r.epss_score * 100).toFixed(1)}%
+                        </span>
+                      )}
+                    </div>
+                  ),
+                },
+              ]}
+              emptyTitle="No new CVEs"
+              emptyDetail="The last replay found no newly-published CVEs affecting known inventory."
+            />
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
+function PrioritizationPage({
+  data,
+  onRefresh,
+  onOpenVulns,
+}: {
+  data: any;
+  onRefresh: () => void;
+  onOpenVulns: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [band, setBand] = useState("all");
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const s = data?.summary || {};
+  const items: any[] = data?.items || [];
+  const rows = items.filter(
+    (it) =>
+      (band === "all" || it.priority === band) &&
+      `${it.name} ${it.ip_address} ${it.exposure}`
+        .toLowerCase()
+        .includes(query.toLowerCase()),
+  );
+  const keyOf = (it: any) => `${it.kind}-${it.asset_id ?? it.device_id}`;
+  return (
+    <>
+      <PageHeader
+        title="Fix These First"
+        subtitle="Affected assets ranked by exploitability-aware risk score (CVSS + KEV + EPSS + exposure + criticality)"
+        right={
+          <button className="button button-quiet" onClick={onRefresh}>
+            <RefreshCw size={14} /> Refresh
+          </button>
+        }
+      />
+      <div className="snmp-hero">
+        <div className="snmp-kpi">
+          <small>Affected assets</small>
+          <strong>{s.total_assets ?? "—"}</strong>
+        </div>
+        <div className="snmp-kpi danger">
+          <small>Critical priority</small>
+          <strong>{s.critical ?? "—"}</strong>
+        </div>
+        <div className="snmp-kpi">
+          <small>High priority</small>
+          <strong>{s.high ?? "—"}</strong>
+        </div>
+        <div className="snmp-kpi wide">
+          <small>Top drivers</small>
+          <div className="community-list">
+            <span className="community-chip big exposed">
+              <Flame size={13} />
+              KEV on {s.kev_assets || 0} assets
+            </span>
+            <span className="community-chip big">
+              <Zap size={13} />
+              Exploit on {s.exploit_assets || 0}
+            </span>
+            <span className="community-chip big">
+              <Globe2 size={13} />
+              {s.internet_facing || 0} internet-facing
+            </span>
+          </div>
+        </div>
+      </div>
+      <div className="toolbar inline-toolbar">
+        <div className="search-box">
+          <Search size={14} />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search asset, IP or exposure"
+          />
+        </div>
+        <select
+          className="filter-select"
+          value={band}
+          onChange={(e) => setBand(e.target.value)}
+        >
+          <option value="all">All priorities</option>
+          {["critical", "high", "medium", "low"].map((b) => (
+            <option key={b} value={b}>
+              {displayType(b)}
+            </option>
+          ))}
+        </select>
+        <button className="button button-quiet button-sm" onClick={onOpenVulns}>
+          <Bug size={13} /> All CVEs
+        </button>
+        <div className="toolbar-meta">{rows.length} assets</div>
+      </div>
+      <section className="panel table-panel">
+        {!rows.length ? (
+          <EmptyState
+            title="Nothing to prioritize yet"
+            detail="Run web discovery / vulnerability scans and the network Threat Hunt mapping, then affected assets are ranked here."
+            icon={Gauge}
+          />
+        ) : (
+          <div className="device-rows">
+            {rows.map((it) => {
+              const k = keyOf(it);
+              const isOpen = !!open[k];
+              return (
+                <div
+                  className={cn("device-row prio-row", isOpen && "open")}
+                  key={k}
+                >
+                  <button
+                    className="device-row-head"
+                    onClick={() => setOpen((o) => ({ ...o, [k]: !o[k] }))}
+                  >
+                    <span className={cn("risk-score", it.priority)}>
+                      {it.risk_score}
+                    </span>
+                    <span className="device-id">
+                      <b>{it.name}</b>
+                      <small>
+                        {it.ip_address ? `${it.ip_address} · ` : ""}
+                        {it.exposure} · {displayType(it.kind)}
+                      </small>
+                    </span>
+                    <span className="prio-factors">
+                      {(it.factors || []).slice(0, 4).map((f: string, i: number) => (
+                        <span className="factor-chip" key={i}>
+                          {f}
+                        </span>
+                      ))}
+                    </span>
+                    <span className="signal-row">
+                      {it.kev > 0 && (
+                        <span className="signal kev">KEV {it.kev}</span>
+                      )}
+                      {it.exploit > 0 && (
+                        <span className="signal exploit">Exploit {it.exploit}</span>
+                      )}
+                    </span>
+                    <span className="tech-count">{it.cve_count}</span>
+                    <Badge value={it.priority} kind="severity" />
+                    <ChevronDown size={14} className="tech-row-chevron" />
+                  </button>
+                  {isOpen && (
+                    <div className="device-row-body">
+                      <DataTable
+                        rows={it.top_cves || []}
+                        columns={[
+                          {
+                            key: "severity",
+                            label: "Severity",
+                            render: (r: any) => (
+                              <Badge value={r.severity} kind="severity" />
+                            ),
+                          },
+                          {
+                            key: "cve_id",
+                            label: "CVE",
+                            render: (r: any) => (
+                              <div className="truncate-cell">
+                                <strong className="mono table-strong">
+                                  {r.cve_id}
+                                </strong>
+                                <small className="cell-sub">{r.title}</small>
+                              </div>
+                            ),
+                          },
+                          {
+                            key: "cvss_score",
+                            label: "CVSS",
+                            render: (r: any) => (
+                              <span className={cn("cvss-num", r.severity)}>
+                                {r.cvss_score ?? "—"}
+                              </span>
+                            ),
+                          },
+                          {
+                            key: "signals",
+                            label: "Signals",
+                            render: (r: any) => (
+                              <div className="signal-row">
+                                {r.is_kev && (
+                                  <span className="signal kev">KEV</span>
+                                )}
+                                {r.exploit_available && (
+                                  <span className="signal exploit">Exploit</span>
+                                )}
+                                {r.epss_score != null && (
+                                  <span className="signal">
+                                    EPSS {(r.epss_score * 100).toFixed(1)}%
+                                  </span>
+                                )}
+                              </div>
+                            ),
+                          },
+                        ]}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </>
+  );
+}
+
 function FindingsPage({
   rows,
   resolved,
@@ -3603,17 +5763,67 @@ function FindingsPage({
         .includes(query.toLowerCase()) &&
       (severity === "all" || r.severity === severity),
   );
-  const update = async (id: number, status: string) => {
+  const [evidenceRow, setEvidenceRow] = useState<any>(null);
+  const [assignRow, setAssignRow] = useState<any>(null);
+  const [assignName, setAssignName] = useState("");
+  const assign = async () => {
+    if (!assignRow) return;
+    try {
+      await api(`/api/v1/findings/${assignRow.id}/assign`, {
+        method: "PATCH",
+        body: JSON.stringify({ assignee: assignName.trim() }),
+      });
+      setAssignRow(null);
+      notify("Owner updated");
+      onRefresh();
+    } catch (e: any) {
+      notify(e.message, "error");
+    }
+  };
+  const fileTicket = async (r: any) => {
+    try {
+      const res = await api<any>(`/api/v1/findings/${r.id}/ticket`, {
+        method: "POST",
+      });
+      notify(`Ticket created: ${res.ticket_ref || res.ticket_url || "ok"}`);
+      onRefresh();
+    } catch (e: any) {
+      notify(e.message, "error");
+    }
+  };
+  const [riskRow, setRiskRow] = useState<any>(null);
+  const [riskReason, setRiskReason] = useState("");
+  const [riskUntil, setRiskUntil] = useState("");
+  const update = async (id: number, status: string, extra: any = {}) => {
     try {
       await api(`/api/v1/findings/${id}`, {
         method: "PATCH",
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, ...extra }),
       });
       notify(`Finding marked ${displayType(status)}`);
       onRefresh();
     } catch (e: any) {
       notify(e.message, "error");
     }
+  };
+  const onStatusChange = (r: any, status: string) => {
+    if (status === "accepted_risk") {
+      setRiskRow(r);
+      setRiskReason(r.risk_reason || "");
+      setRiskUntil(r.risk_valid_until ? r.risk_valid_until.slice(0, 10) : "");
+    } else {
+      update(r.id, status);
+    }
+  };
+  const submitRisk = async () => {
+    if (!riskRow || !riskReason.trim()) return;
+    await update(riskRow.id, "accepted_risk", {
+      risk_reason: riskReason.trim(),
+      risk_valid_until: riskUntil || null,
+    });
+    setRiskRow(null);
+    setRiskReason("");
+    setRiskUntil("");
   };
   const title = resolved ? "Resolved Findings" : "All Findings";
   const exportCsv = () => {
@@ -3770,7 +5980,99 @@ function FindingsPage({
             {
               key: "status",
               label: "Status",
-              render: (r) => <Badge value={r.status} kind="status" />,
+              render: (r) =>
+                r.status === "accepted_risk" ? (
+                  <div className="risk-cell">
+                    <Badge
+                      value={r.risk_expired ? "acceptance expired" : "accepted risk"}
+                      kind={r.risk_expired ? "severity" : "status"}
+                    />
+                    <small
+                      className="cell-sub"
+                      title={r.risk_reason}
+                    >
+                      {r.risk_valid_until
+                        ? `until ${dateShort(r.risk_valid_until)}`
+                        : "no expiry"}
+                      {r.risk_accepted_by ? ` · ${r.risk_accepted_by}` : ""}
+                    </small>
+                  </div>
+                ) : (
+                  <Badge value={r.status} kind="status" />
+                ),
+            },
+            {
+              key: "sla",
+              label: "SLA",
+              render: (r) =>
+                r.due_at ? (
+                  <span
+                    className={cn(
+                      "cvss-num",
+                      r.overdue
+                        ? "critical"
+                        : r.days_remaining != null && r.days_remaining <= 3
+                          ? "high"
+                          : "",
+                    )}
+                    title={`Due ${dateShort(r.due_at)}`}
+                  >
+                    {r.overdue
+                      ? `overdue ${-r.days_remaining}d`
+                      : `${r.days_remaining}d left`}
+                  </span>
+                ) : (
+                  <span className="muted-text">—</span>
+                ),
+            },
+            {
+              key: "assignee",
+              label: "Owner",
+              render: (r) => (
+                <button
+                  className="button button-quiet button-sm"
+                  onClick={() => {
+                    setAssignRow(r);
+                    setAssignName(r.assignee || "");
+                  }}
+                >
+                  {r.assignee || "Assign"}
+                </button>
+              ),
+            },
+            {
+              key: "ticket",
+              label: "Ticket",
+              render: (r) =>
+                r.ticket_url || r.ticket_ref ? (
+                  <a
+                    href={r.ticket_url || "#"}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mono"
+                  >
+                    {r.ticket_ref || "open"}
+                  </a>
+                ) : (
+                  <button
+                    className="button button-quiet button-sm"
+                    onClick={() => fileTicket(r)}
+                  >
+                    <Send size={13} /> File
+                  </button>
+                ),
+            },
+            {
+              key: "evidence",
+              label: "Evidence",
+              render: (r) => (
+                <button
+                  className="button button-quiet button-sm"
+                  onClick={() => setEvidenceRow(r)}
+                >
+                  <FileText size={13} /> View
+                </button>
+              ),
             },
             {
               key: "actions",
@@ -3779,7 +6081,7 @@ function FindingsPage({
                 <select
                   className="table-select"
                   value={r.status}
-                  onChange={(e) => update(r.id, e.target.value)}
+                  onChange={(e) => onStatusChange(r, e.target.value)}
                 >
                   <option value="new">New</option>
                   <option value="needs_validation">Needs validation</option>
@@ -3801,6 +6103,154 @@ function FindingsPage({
           }
         />
       </section>
+      {assignRow && (
+        <Modal
+          title="Assign owner"
+          subtitle={assignRow.title}
+          onClose={() => setAssignRow(null)}
+        >
+          <div className="form-body">
+            <label>
+              Assignee
+              <input
+                value={assignName}
+                onChange={(e) => setAssignName(e.target.value)}
+                placeholder="username or team"
+                autoFocus
+              />
+            </label>
+            <div className="modal-actions">
+              <button
+                className="button button-quiet"
+                onClick={() => setAssignRow(null)}
+              >
+                Cancel
+              </button>
+              <button className="button button-primary" onClick={assign}>
+                Save owner
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {evidenceRow && (
+        <Modal
+          title={`Evidence · ${evidenceRow.title}`}
+          subtitle={`${evidenceRow.source} · ${evidenceRow.confidence} confidence · ${displayType(evidenceRow.category)}`}
+          onClose={() => setEvidenceRow(null)}
+        >
+          <div className="form-body">
+            <div className="req-detail">
+              <div>
+                <small>SEVERITY</small>
+                <Badge value={evidenceRow.severity} kind="severity" />
+              </div>
+              <div>
+                <small>AFFECTED</small>
+                <strong className="mono">{affectedOf(evidenceRow)}</strong>
+              </div>
+              <div>
+                <small>STATUS</small>
+                <Badge value={evidenceRow.status} kind="status" />
+              </div>
+            </div>
+            {evidenceRow.description && (
+              <div className="evidence-block">
+                <span className="form-label">Description</span>
+                <p>{evidenceRow.description}</p>
+              </div>
+            )}
+            <div className="evidence-block">
+              <span className="form-label">Raw evidence</span>
+              <pre className="evidence-json">
+                {JSON.stringify(evidenceRow.evidence || {}, null, 2)}
+              </pre>
+            </div>
+            <div className="modal-actions">
+              <button
+                className="button button-quiet"
+                onClick={() =>
+                  downloadBlob(
+                    `evidence-finding-${evidenceRow.id}.json`,
+                    JSON.stringify(evidenceRow, null, 2),
+                    "application/json",
+                  )
+                }
+              >
+                <FileText size={13} /> Export JSON
+              </button>
+              <button
+                className="button button-primary"
+                onClick={() => setEvidenceRow(null)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {riskRow && (
+        <Modal
+          title={`Accept risk · ${riskRow.title}`}
+          subtitle="Record who accepts this risk, why, and for how long. The finding re-opens automatically when the acceptance expires."
+          onClose={() => setRiskRow(null)}
+        >
+          <div className="form-body">
+            <div className="req-detail">
+              <div>
+                <small>FINDING</small>
+                <strong>{riskRow.title}</strong>
+              </div>
+              <div>
+                <small>SEVERITY</small>
+                <Badge value={riskRow.severity} kind="severity" />
+              </div>
+              <div>
+                <small>AFFECTED</small>
+                <strong className="mono">{affectedOf(riskRow)}</strong>
+              </div>
+            </div>
+            <label>
+              Justification
+              <textarea
+                value={riskReason}
+                onChange={(e) => setRiskReason(e.target.value)}
+                rows={3}
+                placeholder="Compensating controls, business reason, approval reference…"
+                required
+              />
+            </label>
+            <label>
+              Acceptance valid until (optional)
+              <input
+                type="date"
+                value={riskUntil}
+                onChange={(e) => setRiskUntil(e.target.value)}
+                min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+              />
+              <small>
+                Leave empty for an open-ended acceptance. With a date, the finding
+                re-opens automatically after it passes.
+              </small>
+            </label>
+            <div className="modal-actions">
+              <button
+                className="button button-quiet"
+                onClick={() => setRiskRow(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className="button button-primary"
+                disabled={!riskReason.trim()}
+                onClick={submitRisk}
+              >
+                Accept risk
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }
@@ -6853,20 +9303,79 @@ function ActivityPage({
   rows: any[];
   onRefresh: () => void;
 }) {
+  const [query, setQuery] = useState("");
+  const [action, setAction] = useState("all");
+  const actions = Array.from(new Set(rows.map((r) => r.action))).sort();
+  const filtered = rows.filter(
+    (r) =>
+      (action === "all" || r.action === action) &&
+      `${r.actor} ${r.action} ${r.resource_type} ${r.resource_id} ${JSON.stringify(r.details || {})}`
+        .toLowerCase()
+        .includes(query.toLowerCase()),
+  );
+  const exportCsv = () =>
+    downloadBlob(
+      `adr-audit-log-${new Date().toISOString().slice(0, 10)}.csv`,
+      toCsv(filtered, [
+        { key: "created_at", label: "Time" },
+        { key: "actor", label: "Actor" },
+        { key: "action", label: "Action" },
+        { key: "resource_type", label: "Resource" },
+        { key: "resource_id", label: "Reference" },
+        {
+          key: "details",
+          label: "Details",
+          value: (r) => JSON.stringify(r.details || {}),
+        },
+      ]),
+      "text/csv",
+    );
   return (
     <>
       <PageHeader
         title="Activity & Audit"
         subtitle="Operational actions and system changes recorded by the platform"
         right={
-          <button className="button button-quiet" onClick={onRefresh}>
-            <RefreshCw size={14} /> Refresh
-          </button>
+          <>
+            <button
+              className="button button-quiet"
+              disabled={!filtered.length}
+              onClick={exportCsv}
+            >
+              <FileSpreadsheet size={14} /> CSV
+            </button>
+            <button className="button button-quiet" onClick={onRefresh}>
+              <RefreshCw size={14} /> Refresh
+            </button>
+          </>
         }
       />
+      <div className="toolbar">
+        <div className="search-box">
+          <Search size={14} />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search actor, action, reference or details"
+          />
+        </div>
+        <select
+          className="filter-select"
+          value={action}
+          onChange={(e) => setAction(e.target.value)}
+        >
+          <option value="all">All actions</option>
+          {actions.map((a) => (
+            <option key={a} value={a}>
+              {displayType(a)}
+            </option>
+          ))}
+        </select>
+        <div className="toolbar-meta">{filtered.length} records</div>
+      </div>
       <section className="panel table-panel">
         <DataTable
-          rows={rows}
+          rows={filtered}
           columns={[
             {
               key: "created_at",
@@ -8689,7 +11198,9 @@ function NetworkPage({
           "Inventory",
           "Vendor Audit",
           "SNMP Audit",
+          "Threat Hunt",
           "Snapshots",
+          "Drift",
           "History",
           "Credential Security Assessment",
         ].map((t) => (
@@ -9120,8 +11631,13 @@ function NetworkPage({
           onRefresh={onRefresh}
         />
       )}
+      {tab === "Threat Hunt" && (
+        <NetworkThreatHunt scopes={scopes} role={role} notify={notify} />
+      )}
+      {tab === "Drift" && <NetworkDrift scopes={scopes} />}
       {tab === "Snapshots" && (
         <>
+          <SnapshotCompare snapshots={snapshots} scopes={scopes} />
           <section className="panel table-panel">
             <div className="panel-heading">
               <div>

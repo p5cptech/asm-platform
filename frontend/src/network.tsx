@@ -10,6 +10,9 @@ import {
   Search,
   Server,
   ShieldAlert,
+  Crosshair,
+  Flame,
+  Zap,
 } from "lucide-react";
 import { api } from "./api";
 import {
@@ -1812,3 +1815,663 @@ export function SnmpAudit({
   );
 }
 const DEFAULTS = new Set(["public", "private"]);
+
+/* ---------------------------------------------------- Network Threat Hunt */
+export function NetworkThreatHunt({
+  scopes,
+  role,
+  notify,
+}: {
+  scopes: any[];
+  role: string;
+  notify: Notify;
+}) {
+  const [data, setData] = useState<any>(null);
+  const [scopeId, setScopeId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
+  const [sev, setSev] = useState("all");
+  const [open, setOpen] = useState<Record<number, boolean>>({});
+  const canWrite = ["admin", "network_operator"].includes(role);
+  const load = async () => {
+    try {
+      setData(
+        await api<any>(
+          `/api/v1/network/threat-hunt${scopeId ? `?scope_id=${scopeId}` : ""}`,
+        ),
+      );
+    } catch (e: any) {
+      notify(e.message, "error");
+    }
+  };
+  useEffect(() => {
+    load();
+  }, [scopeId]);
+  const correlate = async () => {
+    setBusy(true);
+    try {
+      const r = await api<any>(
+        `/api/v1/network/threat-hunt/correlate${scopeId ? `?scope_id=${scopeId}` : ""}`,
+        { method: "POST" },
+      );
+      notify(
+        `Mapped ${r.services_matched} service versions on ${r.devices_reviewed} devices → +${r.matches_added} new, ${r.matches_updated} updated, ${r.matches_removed} removed`,
+      );
+      await load();
+    } catch (e: any) {
+      notify(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const s = data?.summary || {};
+  const devices = (data?.devices || []).filter((d: any) => d.cve_count > 0);
+  const match = (d: any) =>
+    `${d.ip_address} ${d.hostname} ${d.vendor}`
+      .toLowerCase()
+      .includes(query.toLowerCase());
+  const rows = devices.filter(match);
+  const flat = devices.flatMap((d: any) =>
+    (d.items || []).map((c: any) => ({ ...c, ip_address: d.ip_address, hostname: d.hostname })),
+  );
+  const exportCsv = () =>
+    downloadBlob(
+      `adr-network-threat-hunt-${new Date().toISOString().slice(0, 10)}.csv`,
+      toCsv(flat, [
+        { key: "ip_address", label: "IP address" },
+        { key: "hostname", label: "Hostname" },
+        { key: "cve_id", label: "CVE" },
+        { key: "severity", label: "Severity" },
+        { key: "cvss_score", label: "CVSS" },
+        { key: "product", label: "Product" },
+        { key: "version", label: "Version" },
+        { key: "port", label: "Port" },
+        { key: "is_kev", label: "KEV", value: (r) => (r.is_kev ? "YES" : "") },
+        {
+          key: "exploit_available",
+          label: "Exploit",
+          value: (r) => (r.exploit_available ? "YES" : ""),
+        },
+        { key: "title", label: "Title" },
+      ]),
+      "text/csv",
+    );
+  const exportPdf = () =>
+    openPrintReport(
+      "Network — Threat Hunt (service CVE exposure)",
+      `${s.unique_cves || 0} unique CVEs on ${s.devices_with_cves || 0} devices · exported ${new Date().toLocaleString()}`,
+      [
+        ["Devices with CVEs", s.devices_with_cves || 0],
+        ["Unique CVEs", s.unique_cves || 0],
+        ["Critical", s.critical || 0],
+        ["High", s.high || 0],
+        ["CISA KEV", s.kev || 0],
+        ["Public exploit", s.exploit_available || 0],
+      ],
+      [
+        {
+          heading: "Network device CVE exposure",
+          html: htmlTable(flat, [
+            ["IP", (r) => `<b>${esc(r.ip_address)}</b>`],
+            ["Hostname", (r) => esc(r.hostname || "—")],
+            ["CVE", (r) => `<b>${esc(r.cve_id)}</b>`],
+            ["Severity", (r) => sevPill(r.severity)],
+            ["CVSS", (r) => esc(r.cvss_score ?? "—")],
+            ["Service", (r) => esc(`${r.product} ${r.version} (${r.port})`)],
+            ["KEV", (r) => (r.is_kev ? "YES" : "")],
+            ["Exploit", (r) => (r.exploit_available ? "YES" : "")],
+          ]),
+        },
+      ],
+    );
+  const sevRank: Record<string, number> = {
+    critical: 0,
+    high: 1,
+    medium: 2,
+    low: 3,
+  };
+  return (
+    <>
+      <div className="snmp-hero">
+        <div className="snmp-kpi">
+          <small>Devices with CVEs</small>
+          <strong>{s.devices_with_cves ?? "—"}</strong>
+        </div>
+        <div className="snmp-kpi">
+          <small>Unique CVEs</small>
+          <strong>{s.unique_cves ?? "—"}</strong>
+        </div>
+        <div className="snmp-kpi danger">
+          <small>Critical / High</small>
+          <strong>
+            {(s.critical || 0) + (s.high || 0)}
+          </strong>
+        </div>
+        <div className="snmp-kpi wide">
+          <small>Priority signals</small>
+          <div className="community-list">
+            <span className="community-chip big exposed">
+              <Flame size={13} />
+              CISA KEV {s.kev || 0}
+            </span>
+            <span className="community-chip big">
+              <Zap size={13} />
+              Public exploit {s.exploit_available || 0}
+            </span>
+          </div>
+        </div>
+      </div>
+      <section className="panel table-panel">
+        <div className="panel-heading">
+          <div>
+            <h3>
+              <Crosshair size={15} /> Network Threat Hunt
+            </h3>
+            <p>
+              CVEs mapped from each device's Nmap service versions against the
+              local Threat Hunt catalogue. Click a device for its matched CVEs.
+            </p>
+          </div>
+          <div className="approval-controls">
+            <select
+              className="filter-select"
+              value={scopeId}
+              onChange={(e) => setScopeId(e.target.value)}
+            >
+              <option value="">All scopes</option>
+              {scopes
+                .filter((x) => x.status === "authorized")
+                .map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.description || x.cidr || `Scope #${x.id}`}
+                  </option>
+                ))}
+            </select>
+            <div className="export-group">
+              <span>Export</span>
+              <button
+                className="button button-quiet button-sm"
+                disabled={!flat.length}
+                onClick={exportCsv}
+              >
+                <FileSpreadsheet size={13} /> CSV
+              </button>
+              <button
+                className="button button-quiet button-sm"
+                disabled={!flat.length}
+                onClick={exportPdf}
+              >
+                <FileText size={13} /> PDF
+              </button>
+            </div>
+            {canWrite && (
+              <button
+                className="button button-primary button-sm"
+                disabled={busy}
+                onClick={correlate}
+              >
+                <Crosshair size={13} className={busy ? "spin" : ""} />{" "}
+                {busy ? "Mapping…" : "Map service versions → CVE"}
+              </button>
+            )}
+            <button
+              className="button button-quiet button-sm"
+              onClick={load}
+            >
+              <RefreshCw size={13} /> Refresh
+            </button>
+          </div>
+        </div>
+        <div className="toolbar inline-toolbar">
+          <div className="search-box">
+            <Search size={14} />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search IP, hostname or vendor"
+            />
+          </div>
+          <select
+            className="filter-select"
+            value={sev}
+            onChange={(e) => setSev(e.target.value)}
+          >
+            <option value="all">All severities</option>
+            {["critical", "high", "medium", "low"].map((k) => (
+              <option key={k} value={k}>
+                {displayType(k)}
+              </option>
+            ))}
+          </select>
+        </div>
+        {!rows.length ? (
+          <EmptyState
+            title="No network CVEs mapped yet"
+            detail={
+              canWrite
+                ? "Run an authorized network assessment to collect service versions, then click “Map service versions → CVE”."
+                : "No network device CVEs have been mapped. Ask a Network Operator to run the mapping."
+            }
+            icon={Crosshair}
+          />
+        ) : (
+          <div className="device-rows">
+            {rows.map((d: any) => {
+              const isOpen = !!open[d.device_id];
+              const items = (d.items || []).filter(
+                (c: any) => sev === "all" || c.severity === sev,
+              );
+              return (
+                <div
+                  className={cn("device-row", isOpen && "open")}
+                  key={d.device_id}
+                >
+                  <button
+                    className="device-row-head"
+                    onClick={() =>
+                      setOpen((o) => ({ ...o, [d.device_id]: !o[d.device_id] }))
+                    }
+                  >
+                    <span className="device-ip">
+                      <Server size={13} />
+                      <strong className="mono">{d.ip_address}</strong>
+                    </span>
+                    <span className="device-id">
+                      <b>{d.hostname || "—"}</b>
+                      <small>{d.vendor || "Vendor not identified"}</small>
+                    </span>
+                    <span className="sev-mini">
+                      {["critical", "high", "medium", "low"].map((k) => (
+                        <span
+                          key={k}
+                          className={cn(
+                            "sev-count",
+                            k,
+                            !d.severity?.[k] && "zero",
+                          )}
+                          title={displayType(k)}
+                        >
+                          {d.severity?.[k] || 0}
+                        </span>
+                      ))}
+                    </span>
+                    <span className="signal-row">
+                      {d.kev > 0 && <span className="signal kev">KEV {d.kev}</span>}
+                      {d.exploit > 0 && (
+                        <span className="signal exploit">Exploit {d.exploit}</span>
+                      )}
+                    </span>
+                    <span className="tech-count">{d.unique_cves}</span>
+                    <ChevronDown size={14} className="tech-row-chevron" />
+                  </button>
+                  {isOpen && (
+                    <div className="device-row-body">
+                      <DataTable
+                        rows={items.sort(
+                          (a: any, b: any) =>
+                            (sevRank[a.severity] ?? 5) -
+                              (sevRank[b.severity] ?? 5) ||
+                            (b.cvss_score || 0) - (a.cvss_score || 0),
+                        )}
+                        columns={[
+                          {
+                            key: "severity",
+                            label: "Severity",
+                            render: (r) => (
+                              <Badge value={r.severity} kind="severity" />
+                            ),
+                          },
+                          {
+                            key: "cve_id",
+                            label: "CVE",
+                            render: (r) => (
+                              <div className="truncate-cell">
+                                <strong className="mono table-strong">
+                                  {r.cve_id}
+                                </strong>
+                                <small className="cell-sub">{r.title}</small>
+                              </div>
+                            ),
+                          },
+                          {
+                            key: "service",
+                            label: "Service",
+                            render: (r) => (
+                              <span className="mono muted-text">
+                                {r.product} {r.version} · {r.port}
+                              </span>
+                            ),
+                          },
+                          {
+                            key: "cvss_score",
+                            label: "CVSS",
+                            render: (r) => (
+                              <span className={cn("cvss-num", r.severity)}>
+                                {r.cvss_score ?? "—"}
+                              </span>
+                            ),
+                          },
+                          {
+                            key: "signals",
+                            label: "Signals",
+                            render: (r) => (
+                              <div className="signal-row">
+                                {r.is_kev && (
+                                  <span className="signal kev">KEV</span>
+                                )}
+                                {r.exploit_available && (
+                                  <span className="signal exploit">Exploit</span>
+                                )}
+                                {r.epss_score != null && (
+                                  <span className="signal">
+                                    EPSS {(r.epss_score * 100).toFixed(1)}%
+                                  </span>
+                                )}
+                              </div>
+                            ),
+                          },
+                        ]}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </>
+  );
+}
+
+/* ---------------------------------------------------- Snapshot comparison */
+export function SnapshotCompare({
+  snapshots,
+  scopes,
+}: {
+  snapshots: any[];
+  scopes: any[];
+}) {
+  const sorted = [...snapshots].sort((a, b) => b.id - a.id);
+  const [targetId, setTargetId] = useState<string>(
+    sorted[0] ? String(sorted[0].id) : "",
+  );
+  const [baseId, setBaseId] = useState<string>(
+    sorted[1] ? String(sorted[1].id) : "",
+  );
+  const [diff, setDiff] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const label = (s: any) =>
+    `NET-${String(s.id).padStart(5, "0")} · ${dateShort(s.created_at)} · ${
+      scopes.find((x: any) => x.id === s.scope_id)?.description ||
+      scopes.find((x: any) => x.id === s.scope_id)?.cidr ||
+      `Scope #${s.scope_id}`
+    }`;
+  const compare = async () => {
+    if (!baseId || !targetId || baseId === targetId) {
+      setErr("Pick two different snapshots");
+      return;
+    }
+    setErr("");
+    setBusy(true);
+    try {
+      setDiff(
+        await api<any>(
+          `/api/v1/network/snapshots/compare?base_id=${baseId}&target_id=${targetId}`,
+        ),
+      );
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const svcLine = (s: any) =>
+    `${s.port}/${s.protocol} ${s.service_name || ""} ${s.product || ""} ${s.version || ""}`.trim();
+  if (!snapshots.length) return null;
+  const sum = diff?.summary;
+  return (
+    <section className="panel" style={{ padding: "16px 18px", marginBottom: 16 }}>
+      <div className="panel-heading" style={{ border: 0, paddingBottom: 10 }}>
+        <div>
+          <h3>Compare snapshots</h3>
+          <p>Diff devices and open services between two point-in-time captures.</p>
+        </div>
+      </div>
+      <div className="compare-controls">
+        <label>
+          <small>Baseline (older)</small>
+          <select value={baseId} onChange={(e) => setBaseId(e.target.value)}>
+            <option value="">—</option>
+            {sorted.map((s) => (
+              <option key={s.id} value={s.id}>
+                {label(s)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="compare-arrow">→</span>
+        <label>
+          <small>Compare to (newer)</small>
+          <select value={targetId} onChange={(e) => setTargetId(e.target.value)}>
+            <option value="">—</option>
+            {sorted.map((s) => (
+              <option key={s.id} value={s.id}>
+                {label(s)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          className="button button-primary button-sm"
+          disabled={busy}
+          onClick={compare}
+        >
+          <RefreshCw size={13} className={busy ? "spin" : ""} /> Compare
+        </button>
+      </div>
+      {err && <div className="form-error">{err}</div>}
+      {sum && (
+        <>
+          <div className="compare-summary">
+            <span className="community-chip big new">
+              +{sum.new_devices} devices
+            </span>
+            <span className="community-chip big removed">
+              −{sum.removed_devices} devices
+            </span>
+            <span className="community-chip big">
+              {sum.changed_devices} changed
+            </span>
+            <span className="community-chip big new">
+              +{sum.new_services} services
+            </span>
+            <span className="community-chip big removed">
+              −{sum.removed_services} services
+            </span>
+          </div>
+          {diff.new_devices.length > 0 && (
+            <div className="compare-block">
+              <h4 className="compare-h new">New devices</h4>
+              {diff.new_devices.map((d: any) => (
+                <div className="compare-item" key={d.ip_address}>
+                  <strong className="mono">{d.ip_address}</strong>
+                  <span>{d.hostname || d.vendor || "—"}</span>
+                  <small>{(d.services || []).length} services</small>
+                </div>
+              ))}
+            </div>
+          )}
+          {diff.removed_devices.length > 0 && (
+            <div className="compare-block">
+              <h4 className="compare-h removed">Removed devices</h4>
+              {diff.removed_devices.map((d: any) => (
+                <div className="compare-item" key={d.ip_address}>
+                  <strong className="mono">{d.ip_address}</strong>
+                  <span>{d.hostname || d.vendor || "—"}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {diff.changed_devices.length > 0 && (
+            <div className="compare-block">
+              <h4 className="compare-h">Changed devices</h4>
+              {diff.changed_devices.map((d: any) => (
+                <div className="compare-change" key={d.ip_address}>
+                  <strong className="mono">
+                    {d.ip_address}
+                    {d.hostname ? ` (${d.hostname})` : ""}
+                  </strong>
+                  {d.new_services.map((s: any, i: number) => (
+                    <div className="compare-line new" key={`n${i}`}>
+                      + {svcLine(s)}
+                    </div>
+                  ))}
+                  {d.removed_services.map((s: any, i: number) => (
+                    <div className="compare-line removed" key={`r${i}`}>
+                      − {svcLine(s)}
+                    </div>
+                  ))}
+                  {d.version_changes.map((v: any, i: number) => (
+                    <div className="compare-line" key={`v${i}`}>
+                      ~ {v.service}: {v.before || "—"} → {v.after || "—"}
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+          {!diff.new_devices.length &&
+            !diff.removed_devices.length &&
+            !diff.changed_devices.length && (
+              <p className="muted-text" style={{ marginTop: 10 }}>
+                No differences between these snapshots.
+              </p>
+            )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/* ---------------------------------------------------- Network drift timeline */
+export function NetworkDrift({ scopes }: { scopes: any[] }) {
+  const [data, setData] = useState<any>(null);
+  const [scopeId, setScopeId] = useState("");
+  const load = async () => {
+    try {
+      setData(
+        await api<any>(
+          `/api/v1/network/drift${scopeId ? `?scope_id=${scopeId}` : ""}`,
+        ),
+      );
+    } catch {
+      setData({ summary: {}, events: [] });
+    }
+  };
+  useEffect(() => {
+    load();
+  }, [scopeId]);
+  const sum = data?.summary || {};
+  const events = data?.events || [];
+  return (
+    <>
+      <div className="snmp-hero">
+        <div className="snmp-kpi">
+          <small>Drift events</small>
+          <strong>{sum.events ?? "—"}</strong>
+        </div>
+        <div className="snmp-kpi danger">
+          <small>Services opened</small>
+          <strong>{sum.services_opened ?? "—"}</strong>
+        </div>
+        <div className="snmp-kpi">
+          <small>Services closed</small>
+          <strong>{sum.services_closed ?? "—"}</strong>
+        </div>
+        <div className="snmp-kpi">
+          <small>New devices</small>
+          <strong>{sum.devices_added ?? "—"}</strong>
+        </div>
+      </div>
+      <section className="panel table-panel">
+        <div className="panel-heading">
+          <div>
+            <h3>Exposure drift timeline</h3>
+            <p>Service and device changes detected between consecutive snapshots.</p>
+          </div>
+          <select
+            className="filter-select"
+            value={scopeId}
+            onChange={(e) => setScopeId(e.target.value)}
+          >
+            <option value="">All scopes</option>
+            {scopes
+              .filter((x) => x.status === "authorized")
+              .map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.description || x.cidr || `Scope #${x.id}`}
+                </option>
+              ))}
+          </select>
+        </div>
+        {!events.length ? (
+          <EmptyState
+            title="No drift detected"
+            detail="Run at least two network assessments on a scope to see exposure changes over time."
+            icon={AlertTriangle}
+          />
+        ) : (
+          <div className="drift-timeline">
+            {events.map((e: any, i: number) => (
+              <div className="drift-event" key={i}>
+                <div className="drift-when">
+                  <strong>{dateShort(e.at)}</strong>
+                  <small>
+                    snapshot NET-{String(e.snapshot).padStart(5, "0")}
+                  </small>
+                </div>
+                <div className="drift-body">
+                  <div className="compare-summary">
+                    {e.new_devices.length > 0 && (
+                      <span className="community-chip big new">
+                        +{e.new_devices.length} devices
+                      </span>
+                    )}
+                    {e.removed_devices.length > 0 && (
+                      <span className="community-chip big removed">
+                        −{e.removed_devices.length} devices
+                      </span>
+                    )}
+                    {e.services_opened > 0 && (
+                      <span className="community-chip big new">
+                        +{e.services_opened} services
+                      </span>
+                    )}
+                    {e.services_closed > 0 && (
+                      <span className="community-chip big removed">
+                        −{e.services_closed} services
+                      </span>
+                    )}
+                  </div>
+                  {e.service_changes.map((c: any, j: number) => (
+                    <div
+                      className={cn(
+                        "compare-line",
+                        c.change === "opened" ? "new" : "removed",
+                      )}
+                      key={j}
+                    >
+                      {c.change === "opened" ? "+" : "−"} {c.ip_address} {c.service}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </>
+  );
+}
