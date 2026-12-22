@@ -1,0 +1,64 @@
+{
+  "templates": [
+    {
+      "title": "Missing Content-Security-Policy (CSP) Header",
+      "severity": "low",
+      "cvss": "3.7",
+      "cwe": "CWE-693",
+      "status": "Open",
+      "description": "Aplikasi web tidak mengirimkan HTTP response header Content-Security-Policy (CSP). CSP adalah lapisan pertahanan yang membatasi sumber daya (script, style, gambar, frame, dll) yang boleh dimuat dan dieksekusi oleh browser, sehingga membantu mengurangi dampak serangan seperti Cross-Site Scripting (XSS) dan injeksi data.",
+      "impact": "Tanpa CSP, apabila terdapat celah XSS atau injeksi konten lain, penyerang dapat dengan mudah memuat dan mengeksekusi script dari domain eksternal, mencuri sesi pengguna, atau melakukan tindakan atas nama korban.",
+      "steps": "1. Kirim request ke aplikasi target, misalnya: curl -I https://target.contoh.com/\n2. Periksa response header yang dikembalikan server.\n3. Perhatikan bahwa header Content-Security-Policy tidak ada pada response.",
+      "recommendation": "Implementasikan header Content-Security-Policy yang ketat pada seluruh response, mulai dari kebijakan minimal seperti: Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'. Uji terlebih dahulu dengan mode Content-Security-Policy-Report-Only sebelum diberlakukan penuh.",
+      "references": "https://owasp.org/www-project-secure-headers/\nhttps://developer.mozilla.org/en-US/docs/Web/HTTP/CSP\nhttps://cwe.mitre.org/data/definitions/693.html"
+    },
+    {
+      "title": "Missing HTTP Strict Transport Security (HSTS) Header",
+      "severity": "low",
+      "cvss": "3.1",
+      "cwe": "CWE-319",
+      "status": "Open",
+      "description": "Server tidak mengirimkan header Strict-Transport-Security (HSTS). Header ini menginstruksikan browser untuk hanya berkomunikasi dengan situs melalui HTTPS dan menolak koneksi HTTP biasa.",
+      "impact": "Pengguna rentan terhadap serangan downgrade protokol dan SSL stripping pada jaringan yang tidak tepercaya (misalnya Wi-Fi publik), sehingga penyerang pada posisi man-in-the-middle dapat menyadap atau memodifikasi lalu lintas.",
+      "steps": "1. Kirim request HTTPS ke target: curl -I https://target.contoh.com/\n2. Periksa response header.\n3. Header Strict-Transport-Security tidak ditemukan pada response.",
+      "recommendation": "Tambahkan header Strict-Transport-Security pada seluruh response HTTPS, contoh: Strict-Transport-Security: max-age=31536000; includeSubDomains; preload. Pastikan seluruh subdomain mendukung HTTPS sebelum mengaktifkan includeSubDomains dan preload.",
+      "references": "https://owasp.org/www-project-secure-headers/#strict-transport-security\nhttps://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security\nhttps://cwe.mitre.org/data/definitions/319.html"
+    },
+    {
+      "title": "Missing X-Frame-Options Header - Clickjacking",
+      "severity": "medium",
+      "cvss": "4.3",
+      "cwe": "CWE-1021",
+      "status": "Open",
+      "description": "Aplikasi tidak menyertakan header X-Frame-Options (atau direktif frame-ancestors pada CSP), sehingga halaman dapat dimuat di dalam iframe pada situs lain.",
+      "impact": "Penyerang dapat membuat halaman berbahaya yang menampilkan aplikasi target secara transparan di dalam frame (clickjacking) dan menipu pengguna agar mengklik elemen tertentu, sehingga menjalankan aksi yang tidak diinginkan.",
+      "steps": "1. Buat file HTML sederhana berisi: <iframe src=\"https://target.contoh.com/\"></iframe>\n2. Buka file tersebut di browser.\n3. Halaman target berhasil dimuat di dalam iframe, menandakan aplikasi dapat di-frame.",
+      "recommendation": "Tambahkan header X-Frame-Options: DENY (atau SAMEORIGIN bila framing internal diperlukan) dan/atau direktif Content-Security-Policy: frame-ancestors 'none' (atau 'self') pada seluruh response.",
+      "references": "https://owasp.org/www-community/attacks/Clickjacking\nhttps://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Frame-Options\nhttps://cwe.mitre.org/data/definitions/1021.html"
+    },
+    {
+      "title": "Missing X-Content-Type-Options: nosniff Header",
+      "severity": "low",
+      "cvss": "3.1",
+      "cwe": "CWE-693",
+      "status": "Open",
+      "description": "Server tidak mengirimkan header X-Content-Type-Options: nosniff. Tanpa header ini, browser tertentu dapat melakukan MIME sniffing dan menafsirkan file dengan tipe konten yang berbeda dari yang dinyatakan server.",
+      "impact": "Berkas yang diunggah atau disajikan dengan Content-Type tidak tepat dapat diinterpretasikan sebagai script atau HTML oleh browser, sehingga membuka peluang serangan XSS berbasis MIME sniffing.",
+      "steps": "1. Kirim request ke target: curl -I https://target.contoh.com/\n2. Periksa response header.\n3. Header X-Content-Type-Options tidak ditemukan.",
+      "recommendation": "Tambahkan header X-Content-Type-Options: nosniff pada seluruh response, dan pastikan setiap resource disajikan dengan Content-Type yang benar.",
+      "references": "https://owasp.org/www-project-secure-headers/#x-content-type-options\nhttps://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Content-Type-Options\nhttps://cwe.mitre.org/data/definitions/693.html"
+    },
+    {
+      "title": "Use of Weak Credentials",
+      "severity": "high",
+      "cvss": "8.1",
+      "cwe": "CWE-521",
+      "status": "Open",
+      "description": "Ditemukan akun yang menggunakan kredensial lemah atau default (misalnya username dan password yang mudah ditebak) dan sistem tidak menerapkan kebijakan kata sandi yang memadai maupun pembatasan percobaan login.",
+      "impact": "Penyerang dapat melakukan tebak kata sandi atau brute force untuk mengambil alih akun, termasuk akun dengan hak akses tinggi, yang berpotensi mengakibatkan kebocoran data dan penguasaan sistem.",
+      "steps": "1. Buka halaman login aplikasi target.\n2. Coba kombinasi kredensial umum/default (misalnya admin:admin atau admin:password).\n3. Autentikasi berhasil dan penguji memperoleh akses ke akun tersebut.",
+      "recommendation": "Terapkan kebijakan kata sandi yang kuat (panjang minimal, kompleksitas, pengecekan terhadap daftar kata sandi bocor), ganti seluruh kredensial default, aktifkan pembatasan percobaan login/account lockout, dan terapkan autentikasi multi-faktor (MFA).",
+      "references": "https://owasp.org/www-project-top-ten/\nhttps://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html\nhttps://cwe.mitre.org/data/definitions/521.html"
+    }
+  ]
+}

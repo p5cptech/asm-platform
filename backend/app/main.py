@@ -25,7 +25,7 @@ from .models import (
     AssetGroup, ScopeEntry, Asset, AssetGroupMembership, Service, Technology, Finding,
     Vulnerability, ExploitRecord, AssetIntelMatch, IntelSource, IntelSyncJob, ScanJob, ScanLog, DiscoveredURL,
     Incident, ActivityLog, ScanSchedule, ThreatIntelRecord, ScanArtifact, HttpSecurityHeader,
-    NetworkScope, NetworkScopeRequest, NetworkAssessment, NetworkSnapshot, NetworkDevice, NetworkService, CredentialAssessment, TrafficCapture, ApiUser, ApiSession, AssetSnapshot, AccountRequest, SnmpAudit, NetworkDeviceSnmp, NetworkDeviceCve, CveReplayRun, NotificationChannel, NotificationLog, TlsCertificate, DnsRecord, TicketIntegration, WorkItem,
+    NetworkScope, NetworkScopeRequest, NetworkAssessment, NetworkSnapshot, NetworkDevice, NetworkService, CredentialAssessment, TrafficCapture, ApiUser, ApiSession, AssetSnapshot, AccountRequest, SnmpAudit, NetworkDeviceSnmp, NetworkDeviceCve, CveReplayRun, NotificationChannel, NotificationLog, TlsCertificate, DnsRecord, TicketIntegration, WorkItem, VaptReport,
 )
 from .services.scope import normalize_domain, hostname_in_root, get_authorized_roots
 from .services.intelligence import ensure_sources
@@ -2725,6 +2725,190 @@ def delete_workitem(item_id: int, request: Request, db: Session = Depends(get_db
 
 
 _SEV_TO_PRIORITY = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "informational": "low"}
+
+# ---- VAPT reporting (ReportLab PDF) ------------------------------------------
+_VAPT_SEV = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "informational": "info", "info": "info", "unknown": "info"}
+
+
+def _vapt_dir() -> str:
+    d = os.path.join(settings.artifact_dir, "vapt")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+@app.get("/api/v1/vapt/templates")
+def vapt_templates():
+    import json as _json
+    path = os.path.join(os.path.dirname(__file__), "services", "vapt_templates.json")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return {"templates": _json.load(fh).get("templates", [])}
+    except Exception:
+        return {"templates": []}
+
+
+@app.get("/api/v1/vapt/prefill")
+def vapt_prefill(request: Request, group_id: int | None = None, finding_ids: str | None = None, db: Session = Depends(get_db)):
+    """Build draft VAPT findings from platform findings (a group or an explicit id list)."""
+    stmt = select(Finding)
+    if finding_ids:
+        ids = [int(x) for x in finding_ids.split(",") if x.strip().isdigit()]
+        stmt = stmt.where(Finding.id.in_(ids))
+    elif group_id:
+        stmt = (select(Finding).join(Asset, Finding.asset_id == Asset.id)
+                .join(AssetGroupMembership, AssetGroupMembership.asset_id == Asset.id)
+                .where(AssetGroupMembership.group_id == group_id,
+                       Finding.status.notin_(["resolved", "false_positive"])))
+    else:
+        return {"findings": []}
+    out = []
+    for f in db.scalars(stmt).all():
+        d = _finding_dict(db, f)
+        out.append({
+            "title": f.title,
+            "severity": _VAPT_SEV.get(f.severity, "info"),
+            "cvss": "",
+            "asset": d.get("affected") or d.get("host") or "",
+            "cwe": "",
+            "status": "Open" if f.status not in ("resolved", "false_positive") else f.status.replace("_", " ").title(),
+            "description": f.description or "",
+            "impact": "",
+            "steps": "",
+            "recommendation": "",
+            "references": "",
+            "poc_images": [],
+        })
+    return {"findings": out}
+
+
+class VaptFindingIn(BaseModel):
+    title: str = ""
+    severity: str = "medium"
+    cvss: str = ""
+    asset: str = ""
+    cwe: str = ""
+    status: str = "Open"
+    description: str = ""
+    impact: str = ""
+    steps: str = ""
+    recommendation: str = ""
+    references: str = ""
+    poc_images: list[str] = Field(default_factory=list)  # data URLs or base64
+
+
+class VaptGenerateIn(BaseModel):
+    title: str = ""
+    meta: dict = Field(default_factory=dict)
+    scope: dict = Field(default_factory=dict)
+    exec_summary: str = ""
+    findings: list[VaptFindingIn] = Field(default_factory=list)
+    conclusion: str = ""
+    tools_used: str = ""
+    disclaimer: str = ""
+
+
+def _decode_poc(data_url: str, dest_dir: str, name: str) -> str | None:
+    import base64 as _b64
+    try:
+        payload = data_url.split(",", 1)[1] if data_url.startswith("data:") else data_url
+        raw = _b64.b64decode(payload)
+        if len(raw) > 8 * 1024 * 1024:
+            return None
+        ext = ".png"
+        if data_url.startswith("data:image/jpeg") or data_url.startswith("data:image/jpg"):
+            ext = ".jpg"
+        elif data_url.startswith("data:image/webp"):
+            ext = ".webp"
+        path = os.path.join(dest_dir, name + ext)
+        with open(path, "wb") as fh:
+            fh.write(raw)
+        return path
+    except Exception:
+        return None
+
+
+@app.post("/api/v1/vapt/generate")
+def vapt_generate(payload: VaptGenerateIn, request: Request, db: Session = Depends(get_db)):
+    if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
+        raise HTTPException(403, "Generating reports requires the Analyst, Network Operator or Admin role")
+    import uuid as _uuid
+    import shutil as _shutil
+    from .services.vapt_report import generate_pdf
+
+    session_id = _uuid.uuid4().hex[:10]
+    tmp_dir = os.path.join(_vapt_dir(), f"_tmp_{session_id}")
+    os.makedirs(tmp_dir, exist_ok=True)
+    sev_sum: dict[str, int] = {}
+    findings = []
+    for i, f in enumerate(payload.findings):
+        if not (f.title or f.description):
+            continue
+        sev = (f.severity or "info").lower()
+        sev_sum[sev] = sev_sum.get(sev, 0) + 1
+        poc_paths = []
+        for j, img in enumerate((f.poc_images or [])[:10]):
+            p = _decode_poc(img, tmp_dir, f"f{i}_poc{j}")
+            if p:
+                poc_paths.append(p)
+        findings.append({
+            "title": f.title, "severity": sev, "cvss": f.cvss, "asset": f.asset,
+            "cwe": f.cwe, "status": f.status, "description": f.description,
+            "impact": f.impact, "steps": f.steps, "recommendation": f.recommendation,
+            "references": f.references, "poc_images": poc_paths,
+        })
+
+    meta = dict(payload.meta or {})
+    meta.setdefault("report_date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    meta.setdefault("version", "1.0")
+    if isinstance(meta.get("methodology"), str):
+        meta["methodology"] = [m.strip() for m in meta["methodology"].split(",") if m.strip()]
+    data = {
+        "meta": meta, "exec_summary": payload.exec_summary, "scope": payload.scope or {},
+        "findings": findings, "conclusion": payload.conclusion,
+        "tools_used": payload.tools_used, "disclaimer": payload.disclaimer,
+    }
+    client = meta.get("client", "") or "ADR"
+    safe = "".join(c if c.isalnum() else "_" for c in client)
+    filename = f"{safe}_VAPT_Report_{session_id}.pdf"
+    out_path = os.path.join(_vapt_dir(), filename)
+    try:
+        generate_pdf(data, out_path)
+    except Exception as exc:  # noqa: BLE001
+        _shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise HTTPException(500, f"Report generation failed: {exc}")
+    _shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    rec = VaptReport(
+        title=payload.title or f"{client} VAPT Report",
+        client=client, project=meta.get("project", ""),
+        classification=meta.get("classification", "Confidential"),
+        finding_count=len(findings), severity_summary=sev_sum,
+        filename=filename, file_path=out_path,
+        created_by=_principal(request).get("username", "operator"),
+    )
+    db.add(rec)
+    db.add(ActivityLog(actor=rec.created_by, action="vapt_report_generated", resource_type="vapt_report", resource_id=filename, details={"findings": len(findings), "client": client}))
+    db.commit()
+    return {"id": rec.id, "filename": filename, "finding_count": len(findings), "severity_summary": sev_sum}
+
+
+@app.get("/api/v1/vapt/reports")
+def vapt_reports(request: Request, db: Session = Depends(get_db)):
+    rows = db.scalars(select(VaptReport).order_by(VaptReport.id.desc()).limit(200)).all()
+    return [{
+        "id": r.id, "title": r.title, "client": r.client, "project": r.project,
+        "classification": r.classification, "finding_count": r.finding_count,
+        "severity_summary": r.severity_summary or {}, "filename": r.filename,
+        "created_by": r.created_by, "created_at": _dt(r.created_at),
+    } for r in rows]
+
+
+@app.get("/api/v1/vapt/reports/{report_id}/download")
+def vapt_download(report_id: int, request: Request, db: Session = Depends(get_db)):
+    r = db.get(VaptReport, report_id)
+    if not r or not r.file_path or not os.path.exists(r.file_path):
+        raise HTTPException(404, "Report file not found")
+    return FileResponse(r.file_path, media_type="application/pdf", filename=r.filename)
 
 
 @app.post("/api/v1/findings/{finding_id}/ticket")

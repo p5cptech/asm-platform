@@ -553,6 +553,22 @@ class WorkItem(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+
+class VaptReport(Base):
+    """A generated VAPT PDF report (ReportLab) kept for history / re-download."""
+    __tablename__ = "vapt_reports"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(300), default="")
+    client: Mapped[str] = mapped_column(String(200), default="")
+    project: Mapped[str] = mapped_column(String(200), default="")
+    classification: Mapped[str] = mapped_column(String(40), default="Confidential")
+    finding_count: Mapped[int] = mapped_column(Integer, default=0)
+    severity_summary: Mapped[dict] = mapped_column(JSON, default=dict)
+    filename: Mapped[str] = mapped_column(String(255), default="")
+    file_path: Mapped[str] = mapped_column(String(500), default="")
+    created_by: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
 class TicketIntegration(Base):
     """An issue-tracker integration the admin configures to push findings as tickets."""
     __tablename__ = "ticket_integrations"

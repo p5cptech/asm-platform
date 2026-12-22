@@ -91,6 +91,7 @@ import {
   NetworkDrift,
 } from "./network";
 import { ProjectsPage } from "./projects";
+import { VaptPage } from "./vapt";
 import {
   ServicesByHost,
   TechStackCompact,
@@ -128,6 +129,7 @@ type View =
   | "Settings"
   | "Notifications"
   | "Ticketing"
+  | "VAPT Report"
   | "Activity"
   | "Network"
   | "User & RBAC";
@@ -247,6 +249,7 @@ const navGroups: {
     icon: FileText,
     items: [
       { label: "Coverage", icon: Gauge },
+      { label: "VAPT Report", icon: FileText },
       { label: "Report History", icon: FileText },
       { label: "Activity", icon: Activity },
     ],
@@ -874,6 +877,12 @@ function App() {
     />
   ) : view === "Projects" ? (
     <ProjectsPage role={authUser?.role || "viewer"} notify={notify} />
+  ) : view === "VAPT Report" ? (
+    <VaptPage
+      role={authUser?.role || "viewer"}
+      notify={notify}
+      groups={groups}
+    />
   ) : view === "Threat Hunt" ? (
     <ThreatHuntPage
       sources={sources}
