@@ -2048,15 +2048,27 @@ def run_scan_job(job_id: int):
             else:
                 _log(db, job.id, "[ssh-audit] No SSH open services found; skipped")
 
-            if live_urls:
-                _log(db, job.id, f"[katana] Starting crawler against {len(live_urls)} in-scope live web URL(s)")
-                safe_run_list_tool("katana", live_urls, roots[0], {
+            # Seed the crawler with every HTTP-live URL *and* the authorized
+            # roots (https + http). This guarantees Katana crawls the actual
+            # site for all files and endpoints even when HTTPx/cURL did not flag
+            # the apex as http_live; _store_url re-validates scope on every URL.
+            root_seeds: list[str] = []
+            if not direct_targets:
+                for r in roots:
+                    root_seeds.append(f"https://{r}/")
+                    root_seeds.append(f"http://{r}/")
+            crawl_seeds = list(dict.fromkeys(live_urls + root_seeds))
+            if crawl_seeds:
+                _log(db, job.id, f"[katana] Starting crawler against {len(crawl_seeds)} seed URL(s) — {len(live_urls)} HTTP-live + {len(root_seeds)} authorized-root seed(s)")
+                safe_run_list_tool("katana", crawl_seeds, roots[0], {
                     "rate_limit": 10, "depth": 5, "concurrency": 10, "parallelism": 2,
                     "crawl_duration": "5m", "request_timeout": 15, "retries": 2,
                     "max_response_size": 2 * 1024 * 1024, "tool_timeout_seconds": 600,
                 })
             else:
-                _log(db, job.id, "No in-scope HTTP service responded to HTTPx or cURL; Katana, WhatWeb and Dirsearch were skipped.", "WARNING")
+                _log(db, job.id, "No in-scope HTTP URL or authorized root available to crawl; Katana skipped.", "WARNING")
+            if not live_urls:
+                _log(db, job.id, "No in-scope HTTP service responded to HTTPx or cURL; WhatWeb and Dirsearch were skipped.", "WARNING")
 
             # Historical archive discovery is passive and must not depend on
             # HTTPx having found a live host. Filter every returned URL by scope.
