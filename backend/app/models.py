@@ -531,6 +531,26 @@ class NotificationChannel(Base):
 
 
 
+
+class WorkItem(Base):
+    """Internal project-management work item (Jira-like) for remediation tracking."""
+    __tablename__ = "work_items"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(32), default="", index=True)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    item_type: Mapped[str] = mapped_column(String(24), default="task")  # task | bug | vuln | incident
+    status: Mapped[str] = mapped_column(String(24), default="todo")  # todo | in_progress | in_review | done
+    priority: Mapped[str] = mapped_column(String(16), default="medium")  # low | medium | high | critical
+    assignee: Mapped[str] = mapped_column(String(80), default="")
+    reporter: Mapped[str] = mapped_column(String(80), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    finding_id: Mapped[int | None] = mapped_column(ForeignKey("findings.id"), nullable=True)
+    external_url: Mapped[str] = mapped_column(String(500), default="")
+    external_ref: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
 class TicketIntegration(Base):
     """An issue-tracker integration the admin configures to push findings as tickets."""
     __tablename__ = "ticket_integrations"

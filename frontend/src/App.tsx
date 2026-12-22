@@ -63,6 +63,7 @@ import {
   Inbox,
   ThumbsUp,
   ThumbsDown,
+  Columns3,
 } from "lucide-react";
 import { api, getApiToken, setApiToken } from "./api";
 import {
@@ -89,6 +90,7 @@ import {
   SnapshotCompare,
   NetworkDrift,
 } from "./network";
+import { ProjectsPage } from "./projects";
 import {
   ServicesByHost,
   TechStackCompact,
@@ -113,6 +115,7 @@ type View =
   | "New CVEs"
   | "Vulnerabilities"
   | "Incidents"
+  | "Projects"
   | "Resolved"
   | "Threat Hunt"
   | "Scan Management"
@@ -229,6 +232,7 @@ const navGroups: {
       { label: "Resolved", icon: CheckCircle2 },
     ],
   },
+  { label: "Projects", icon: Columns3, single: "Projects" },
   {
     label: "Security & Labs",
     icon: Shield,
@@ -868,6 +872,8 @@ function App() {
       onRefresh={refresh}
       notify={notify}
     />
+  ) : view === "Projects" ? (
+    <ProjectsPage role={authUser?.role || "viewer"} notify={notify} />
   ) : view === "Threat Hunt" ? (
     <ThreatHuntPage
       sources={sources}

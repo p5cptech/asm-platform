@@ -25,7 +25,7 @@ from .models import (
     AssetGroup, ScopeEntry, Asset, AssetGroupMembership, Service, Technology, Finding,
     Vulnerability, ExploitRecord, AssetIntelMatch, IntelSource, IntelSyncJob, ScanJob, ScanLog, DiscoveredURL,
     Incident, ActivityLog, ScanSchedule, ThreatIntelRecord, ScanArtifact, HttpSecurityHeader,
-    NetworkScope, NetworkScopeRequest, NetworkAssessment, NetworkSnapshot, NetworkDevice, NetworkService, CredentialAssessment, TrafficCapture, ApiUser, ApiSession, AssetSnapshot, AccountRequest, SnmpAudit, NetworkDeviceSnmp, NetworkDeviceCve, CveReplayRun, NotificationChannel, NotificationLog, TlsCertificate, DnsRecord, TicketIntegration,
+    NetworkScope, NetworkScopeRequest, NetworkAssessment, NetworkSnapshot, NetworkDevice, NetworkService, CredentialAssessment, TrafficCapture, ApiUser, ApiSession, AssetSnapshot, AccountRequest, SnmpAudit, NetworkDeviceSnmp, NetworkDeviceCve, CveReplayRun, NotificationChannel, NotificationLog, TlsCertificate, DnsRecord, TicketIntegration, WorkItem,
 )
 from .services.scope import normalize_domain, hostname_in_root, get_authorized_roots
 from .services.intelligence import ensure_sources
@@ -2589,6 +2589,115 @@ def delete_ticket_integration(integration_id: int, request: Request, db: Session
     i = db.get(TicketIntegration, integration_id)
     if i:
         db.delete(i)
+        db.commit()
+    return Response(status_code=204)
+
+
+WORKITEM_STATUSES = ("todo", "in_progress", "in_review", "done")
+WORKITEM_TYPES = ("task", "bug", "vuln", "incident")
+
+
+def _workitem_dict(w: WorkItem) -> dict:
+    return {
+        "id": w.id, "key": w.key, "title": w.title, "item_type": w.item_type,
+        "status": w.status, "priority": w.priority, "assignee": w.assignee,
+        "reporter": w.reporter, "description": w.description, "finding_id": w.finding_id,
+        "external_url": w.external_url, "external_ref": w.external_ref,
+        "created_at": _dt(w.created_at), "updated_at": _dt(w.updated_at), "resolved_at": _dt(w.resolved_at),
+    }
+
+
+class WorkItemIn(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    item_type: Literal["task", "bug", "vuln", "incident"] = "task"
+    status: Literal["todo", "in_progress", "in_review", "done"] = "todo"
+    priority: Literal["low", "medium", "high", "critical"] = "medium"
+    assignee: str = Field(default="", max_length=80)
+    description: str = ""
+    finding_id: int | None = None
+
+
+class WorkItemPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=300)
+    item_type: Literal["task", "bug", "vuln", "incident"] | None = None
+    status: Literal["todo", "in_progress", "in_review", "done"] | None = None
+    priority: Literal["low", "medium", "high", "critical"] | None = None
+    assignee: str | None = Field(default=None, max_length=80)
+    description: str | None = None
+
+
+def _workitem_writer(request: Request):
+    if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
+        raise HTTPException(403, "Managing work items requires the Analyst, Network Operator or Admin role")
+
+
+@app.get("/api/v1/workitems")
+def list_workitems(request: Request, status: str | None = None, item_type: str | None = None,
+                   assignee: str | None = None, q: str | None = None, db: Session = Depends(get_db)):
+    stmt = select(WorkItem)
+    if status:
+        stmt = stmt.where(WorkItem.status == status)
+    if item_type:
+        stmt = stmt.where(WorkItem.item_type == item_type)
+    if assignee:
+        stmt = stmt.where(WorkItem.assignee == assignee)
+    rows = db.scalars(stmt.order_by(WorkItem.id.desc())).all()
+    if q:
+        ql = q.lower()
+        rows = [w for w in rows if ql in (w.title or "").lower() or ql in (w.key or "").lower()]
+    items = [_workitem_dict(w) for w in rows]
+    summary = {s: 0 for s in WORKITEM_STATUSES}
+    for w in rows:
+        if w.status in summary:
+            summary[w.status] += 1
+    return {"items": items, "summary": summary, "total": len(items)}
+
+
+@app.post("/api/v1/workitems", status_code=201)
+def create_workitem(payload: WorkItemIn, request: Request, db: Session = Depends(get_db)):
+    _workitem_writer(request)
+    who = _principal(request).get("username", "operator")
+    w = WorkItem(title=payload.title.strip(), item_type=payload.item_type, status=payload.status,
+                 priority=payload.priority, assignee=payload.assignee.strip(), reporter=who,
+                 description=payload.description, finding_id=payload.finding_id)
+    if payload.status == "done":
+        w.resolved_at = datetime.now(timezone.utc)
+    db.add(w)
+    db.flush()
+    w.key = f"ASM-{w.id}"
+    db.add(ActivityLog(actor=who, action="workitem_created", resource_type="work_item", resource_id=str(w.id), details={"title": w.title}))
+    db.commit()
+    return _workitem_dict(w)
+
+
+@app.patch("/api/v1/workitems/{item_id}")
+def update_workitem(item_id: int, payload: WorkItemPatch, request: Request, db: Session = Depends(get_db)):
+    _workitem_writer(request)
+    w = db.get(WorkItem, item_id)
+    if not w:
+        raise HTTPException(404, "Work item not found")
+    data = payload.model_dump(exclude_unset=True)
+    if "title" in data and data["title"]:
+        w.title = data["title"].strip()
+    for f in ("item_type", "priority", "description"):
+        if f in data and data[f] is not None:
+            setattr(w, f, data[f])
+    if "assignee" in data and data["assignee"] is not None:
+        w.assignee = data["assignee"].strip()
+    if "status" in data and data["status"]:
+        w.status = data["status"]
+        w.resolved_at = datetime.now(timezone.utc) if data["status"] == "done" else None
+    db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="workitem_updated", resource_type="work_item", resource_id=str(w.id), details=data))
+    db.commit()
+    return _workitem_dict(w)
+
+
+@app.delete("/api/v1/workitems/{item_id}", status_code=204)
+def delete_workitem(item_id: int, request: Request, db: Session = Depends(get_db)):
+    _workitem_writer(request)
+    w = db.get(WorkItem, item_id)
+    if w:
+        db.delete(w)
         db.commit()
     return Response(status_code=204)
 
