@@ -548,6 +548,7 @@ class WorkItem(Base):
     finding_id: Mapped[int | None] = mapped_column(ForeignKey("findings.id"), nullable=True)
     external_url: Mapped[str] = mapped_column(String(500), default="")
     external_ref: Mapped[str] = mapped_column(String(80), default="")
+    due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

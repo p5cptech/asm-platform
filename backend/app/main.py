@@ -142,6 +142,9 @@ def startup():
             connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN resolved_at TIMESTAMPTZ NULL" if engine.dialect.name == "postgresql" else "ALTER TABLE findings ADD COLUMN resolved_at DATETIME NULL")
         if "work_item_id" not in finding_columns:
             connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN work_item_id INTEGER NULL")
+        work_item_columns = {column["name"] for column in inspect(engine).get_columns("work_items")} if inspect(engine).has_table("work_items") else set()
+        if work_item_columns and "due_date" not in work_item_columns:
+            connection.exec_driver_sql("ALTER TABLE work_items ADD COLUMN due_date TIMESTAMPTZ NULL" if engine.dialect.name == "postgresql" else "ALTER TABLE work_items ADD COLUMN due_date DATETIME NULL")
         if "user_owner" not in group_columns:
             connection.exec_driver_sql("ALTER TABLE asset_groups ADD COLUMN user_owner VARCHAR(160) NOT NULL DEFAULT ''")
         # Older releases stored every scan requester as "operator". Keep that
@@ -2607,8 +2610,18 @@ def _workitem_dict(w: WorkItem) -> dict:
         "status": w.status, "priority": w.priority, "assignee": w.assignee,
         "reporter": w.reporter, "description": w.description, "finding_id": w.finding_id,
         "external_url": w.external_url, "external_ref": w.external_ref,
+        "due_date": _dt(w.due_date),
         "created_at": _dt(w.created_at), "updated_at": _dt(w.updated_at), "resolved_at": _dt(w.resolved_at),
     }
+
+
+def _parse_due(val: str | None):
+    if not val:
+        return None
+    try:
+        return datetime.fromisoformat(val.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 class WorkItemIn(BaseModel):
@@ -2618,6 +2631,7 @@ class WorkItemIn(BaseModel):
     priority: Literal["low", "medium", "high", "critical"] = "medium"
     assignee: str = Field(default="", max_length=80)
     description: str = ""
+    due_date: str | None = None
     finding_id: int | None = None
 
 
@@ -2628,6 +2642,7 @@ class WorkItemPatch(BaseModel):
     priority: Literal["low", "medium", "high", "critical"] | None = None
     assignee: str | None = Field(default=None, max_length=80)
     description: str | None = None
+    due_date: str | None = None
 
 
 def _workitem_writer(request: Request):
@@ -2663,7 +2678,8 @@ def create_workitem(payload: WorkItemIn, request: Request, db: Session = Depends
     who = _principal(request).get("username", "operator")
     w = WorkItem(title=payload.title.strip(), item_type=payload.item_type, status=payload.status,
                  priority=payload.priority, assignee=payload.assignee.strip(), reporter=who,
-                 description=payload.description, finding_id=payload.finding_id)
+                 description=payload.description, finding_id=payload.finding_id,
+                 due_date=_parse_due(payload.due_date))
     if payload.status == "done":
         w.resolved_at = datetime.now(timezone.utc)
     db.add(w)
@@ -2688,6 +2704,8 @@ def update_workitem(item_id: int, payload: WorkItemPatch, request: Request, db: 
             setattr(w, f, data[f])
     if "assignee" in data and data["assignee"] is not None:
         w.assignee = data["assignee"].strip()
+    if "due_date" in data:
+        w.due_date = _parse_due(data["due_date"])
     if "status" in data and data["status"]:
         w.status = data["status"]
         w.resolved_at = datetime.now(timezone.utc) if data["status"] == "done" else None
