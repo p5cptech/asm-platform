@@ -56,6 +56,7 @@ export function VaptPage({
     version: "1.0",
     prepared_by: "",
     classification: "Confidential",
+    report_date: new Date().toISOString().slice(0, 10),
     test_start: "",
     test_end: "",
     methodology: ["OWASP"],
@@ -282,6 +283,16 @@ export function VaptPage({
                   value={meta.prepared_by}
                   onChange={(e) =>
                     setMeta({ ...meta, prepared_by: e.target.value })
+                  }
+                />
+              </label>
+              <label>
+                Report date
+                <input
+                  type="date"
+                  value={meta.report_date}
+                  onChange={(e) =>
+                    setMeta({ ...meta, report_date: e.target.value })
                   }
                 />
               </label>

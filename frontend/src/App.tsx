@@ -6,6 +6,7 @@ import {
   type FormEvent,
   type ReactNode,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import {
   Activity,
@@ -336,6 +337,7 @@ const actions = [
 
 function App() {
   const [view, setView] = useState<View>("Dashboard");
+  const [openTabs, setOpenTabs] = useState<View[]>(["Dashboard"]);
   const [authUser, setAuthUser] = useState<any>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [networkScopes, setNetworkScopes] = useState<any[]>([]);
@@ -609,8 +611,22 @@ function App() {
   const navigate = (target: View) => {
     setSelectedGroup(null);
     setView(target);
+    setOpenTabs((tabs) => (tabs.includes(target) ? tabs : [...tabs, target]));
     setMobileNavOpen(false);
     setOpenMenu(null);
+  };
+  const closeTab = (target: View, e?: ReactMouseEvent) => {
+    e?.stopPropagation();
+    setOpenTabs((tabs) => {
+      const next = tabs.filter((t) => t !== target);
+      if (target === view) {
+        const idx = tabs.indexOf(target);
+        const fallback = next[idx - 1] || next[0] || "Dashboard";
+        setView(fallback);
+        if (!next.length) return ["Dashboard"];
+      }
+      return next.length ? next : ["Dashboard"];
+    });
   };
   useEffect(() => {
     if (!openMenu) return;
@@ -1086,6 +1102,28 @@ function App() {
           </div>
         </div>
       </header>
+      <div className="doc-tabs" role="tablist">
+        {openTabs.map((t) => (
+          <div
+            key={t}
+            role="tab"
+            aria-selected={t === view}
+            className={cn("doc-tab", t === view && "active")}
+            onClick={() => navigate(t)}
+          >
+            <span className="doc-tab-label">{t}</span>
+            {openTabs.length > 1 && (
+              <button
+                className="doc-tab-close"
+                aria-label={`Close ${t}`}
+                onClick={(e) => closeTab(t, e)}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
       <main className="main-content">
         <div className="content-area">{body}</div>
       </main>
