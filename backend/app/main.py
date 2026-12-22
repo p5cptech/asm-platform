@@ -2728,6 +2728,61 @@ def delete_workitem(item_id: int, request: Request, db: Session = Depends(get_db
     return Response(status_code=204)
 
 
+class CrawlIn(BaseModel):
+    group_id: int
+    target: str = ""
+    depth: int = 3
+    duration_seconds: int = 60
+
+
+@app.post("/api/v1/crawl")
+def crawl_target(payload: CrawlIn, request: Request, db: Session = Depends(get_db)):
+    """On-demand Katana crawl within an authorized asset group; stores discovered URLs."""
+    if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
+        raise HTTPException(403, "Crawling requires the Analyst, Network Operator or Admin role")
+    group = _user_group(db, payload.group_id, request)
+    roots = get_authorized_roots(db, group.id)
+    if not roots:
+        raise HTTPException(422, "This group has no authorized roots to crawl")
+    target = (payload.target or "").strip()
+    if target:
+        host = urlsplit(target if "://" in target else f"https://{target}").hostname or ""
+        if not any(hostname_in_root(host.lower().rstrip("."), r) for r in roots):
+            raise HTTPException(403, f"Target {host} is outside this group's authorized roots")
+        target_url = target if "://" in target else f"https://{target}"
+    else:
+        target_url = f"https://{roots[0]}"
+
+    from .services.crawl import run_katana_crawl, katana_available
+    if not katana_available():
+        raise HTTPException(503, "Katana crawler is not available on this server")
+    try:
+        urls = run_katana_crawl(target_url, depth=payload.depth, duration_seconds=payload.duration_seconds)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(500, f"Crawl failed: {exc}")
+
+    from .services.scanner import _store_url
+    stored = 0
+    in_scope = []
+    for u in urls:
+        host = (urlsplit(u).hostname or "").lower().rstrip(".")
+        if not any(hostname_in_root(host, r) for r in roots):
+            continue
+        in_scope.append(u)
+        try:
+            if _store_url(db, group.id, u, source="katana-crawl"):
+                stored += 1
+        except Exception:  # noqa: BLE001
+            pass
+    db.commit()
+    db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="crawl_run", resource_type="asset_group", resource_id=str(group.id), details={"target": target_url, "found": len(urls), "stored": stored}))
+    db.commit()
+    return {
+        "target": target_url, "total": len(urls), "in_scope": len(in_scope),
+        "stored": stored, "urls": in_scope[:1000],
+    }
+
+
 _SEV_TO_PRIORITY = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "informational": "low"}
 
 # ---- VAPT reporting (ReportLab PDF) ------------------------------------------

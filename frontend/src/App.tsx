@@ -92,6 +92,7 @@ import {
   NetworkDrift,
 } from "./network";
 import { ProjectsPage } from "./projects";
+import { CrawlPage } from "./crawl";
 import { VaptPage } from "./vapt";
 import {
   ServicesByHost,
@@ -118,6 +119,7 @@ type View =
   | "Vulnerabilities"
   | "Incidents"
   | "Projects"
+  | "Web Crawler"
   | "Resolved"
   | "Threat Hunt"
   | "Scan Management"
@@ -220,6 +222,7 @@ const navGroups: {
       { label: "Object Registry", icon: Inbox },
       { label: "TLS & Certs", icon: KeyRound },
       { label: "DNS & Discovery", icon: Globe2 },
+      { label: "Web Crawler", icon: Radar },
     ],
   },
   {
@@ -893,6 +896,12 @@ function App() {
     />
   ) : view === "Projects" ? (
     <ProjectsPage role={authUser?.role || "viewer"} notify={notify} />
+  ) : view === "Web Crawler" ? (
+    <CrawlPage
+      role={authUser?.role || "viewer"}
+      notify={notify}
+      groups={groups}
+    />
   ) : view === "VAPT Report" ? (
     <VaptPage
       role={authUser?.role || "viewer"}

@@ -3411,3 +3411,67 @@ table tbody tr:hover td {
   background: var(--panel);
   color: var(--red);
 }
+
+/* ============================================================ Web Crawler */
+.crawl-form { padding: 16px; margin-bottom: 16px; }
+.crawl-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+@media (max-width: 920px) { .crawl-grid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 560px) { .crawl-grid { grid-template-columns: 1fr; } }
+.crawl-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.crawl-actions {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.crawl-results { padding: 16px; }
+.crawl-summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.crawl-filter {
+  margin-left: auto;
+  min-width: 200px;
+}
+.crawl-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 520px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.crawl-list li {
+  padding: 5px 2px;
+  border-bottom: 1px solid var(--panel-line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crawl-list a {
+  color: var(--accent);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.crawl-list a:hover { text-decoration: underline; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
