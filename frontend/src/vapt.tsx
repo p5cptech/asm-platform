@@ -8,6 +8,7 @@ import {
   Wand2,
   Image as ImageIcon,
   ShieldCheck,
+  ClipboardList,
 } from "lucide-react";
 import { api, apiBlob } from "./api";
 import { Badge, EmptyState, PageHeader, dateShort } from "./ui";
@@ -68,6 +69,7 @@ export function VaptPage({
   const [templates, setTemplates] = useState<any[]>([]);
   const [history, setHistory] = useState<any[]>([]);
   const [prefillGroup, setPrefillGroup] = useState("");
+  const [linkedGroup, setLinkedGroup] = useState<{ id: number; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadHistory = async () => {
@@ -115,7 +117,10 @@ export function VaptPage({
       }
       setFindings((fs) => [...fs, ...r.findings]);
       const g = groups.find((x) => String(x.id) === prefillGroup);
-      if (g && !meta.client) setMeta((m: any) => ({ ...m, client: g.name }));
+      if (g) {
+        setLinkedGroup({ id: g.id, name: g.name });
+        if (!meta.client) setMeta((m: any) => ({ ...m, client: g.name }));
+      }
       notify(`Imported ${r.findings.length} findings`);
     } catch (e: any) {
       notify(e.message, "error");
@@ -158,6 +163,8 @@ export function VaptPage({
           conclusion,
           tools_used: tools,
           disclaimer,
+          group_id: linkedGroup?.id ?? null,
+          group_name: linkedGroup?.name ?? "",
         }),
       });
       notify(`Report generated · ${res.finding_count} findings`);
@@ -167,6 +174,23 @@ export function VaptPage({
       notify(e.message, "error");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const createWorkItems = async () => {
+    if (!findings.length) return;
+    try {
+      const res = await api<any>("/api/v1/vapt/workitems", {
+        method: "POST",
+        body: JSON.stringify({ group_id: linkedGroup?.id ?? null, findings }),
+      });
+      notify(
+        res.created
+          ? `Created ${res.created} work items (${res.keys.join(", ")})`
+          : "No new work items (already linked)",
+      );
+    } catch (e: any) {
+      notify(e.message, "error");
     }
   };
 
@@ -396,6 +420,15 @@ export function VaptPage({
               >
                 <Plus size={13} /> Add finding
               </button>
+              {findings.length > 0 && (
+                <button
+                  className="button button-quiet button-sm"
+                  onClick={createWorkItems}
+                  title="Create internal work items on the Projects board"
+                >
+                  <ClipboardList size={13} /> Create work items
+                </button>
+              )}
             </div>
 
             {!findings.length ? (
@@ -595,6 +628,7 @@ export function VaptPage({
                   <small>
                     {r.client} · {r.finding_count} findings · {r.classification} ·{" "}
                     {dateShort(r.created_at)} · {r.created_by}
+                    {r.group_name ? ` · group: ${r.group_name}` : ""}
                   </small>
                 </div>
                 <div className="vapt-hist-sev">

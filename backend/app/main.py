@@ -145,6 +145,10 @@ def startup():
         work_item_columns = {column["name"] for column in inspect(engine).get_columns("work_items")} if inspect(engine).has_table("work_items") else set()
         if work_item_columns and "due_date" not in work_item_columns:
             connection.exec_driver_sql("ALTER TABLE work_items ADD COLUMN due_date TIMESTAMPTZ NULL" if engine.dialect.name == "postgresql" else "ALTER TABLE work_items ADD COLUMN due_date DATETIME NULL")
+        vapt_columns = {column["name"] for column in inspect(engine).get_columns("vapt_reports")} if inspect(engine).has_table("vapt_reports") else set()
+        if vapt_columns and "group_id" not in vapt_columns:
+            connection.exec_driver_sql("ALTER TABLE vapt_reports ADD COLUMN group_id INTEGER NULL")
+            connection.exec_driver_sql("ALTER TABLE vapt_reports ADD COLUMN group_name VARCHAR(200) NOT NULL DEFAULT ''")
         if "user_owner" not in group_columns:
             connection.exec_driver_sql("ALTER TABLE asset_groups ADD COLUMN user_owner VARCHAR(160) NOT NULL DEFAULT ''")
         # Older releases stored every scan requester as "operator". Keep that
@@ -2765,6 +2769,7 @@ def vapt_prefill(request: Request, group_id: int | None = None, finding_ids: str
     for f in db.scalars(stmt).all():
         d = _finding_dict(db, f)
         out.append({
+            "finding_id": f.id,
             "title": f.title,
             "severity": _VAPT_SEV.get(f.severity, "info"),
             "cvss": "",
@@ -2782,6 +2787,7 @@ def vapt_prefill(request: Request, group_id: int | None = None, finding_ids: str
 
 
 class VaptFindingIn(BaseModel):
+    finding_id: int | None = None
     title: str = ""
     severity: str = "medium"
     cvss: str = ""
@@ -2805,6 +2811,50 @@ class VaptGenerateIn(BaseModel):
     conclusion: str = ""
     tools_used: str = ""
     disclaimer: str = ""
+    group_id: int | None = None
+    group_name: str = ""
+
+
+_VAPT_PRIORITY = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "info": "low"}
+
+
+class VaptWorkItemsIn(BaseModel):
+    group_id: int | None = None
+    findings: list[VaptFindingIn] = Field(default_factory=list)
+
+
+@app.post("/api/v1/vapt/workitems")
+def vapt_create_workitems(payload: VaptWorkItemsIn, request: Request, db: Session = Depends(get_db)):
+    """Create internal work items from VAPT findings (linked to platform findings when known)."""
+    who = _principal(request).get("username", "operator")
+    if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
+        raise HTTPException(403, "Creating work items requires the Analyst, Network Operator or Admin role")
+    created = []
+    for f in payload.findings:
+        if not (f.title or f.description):
+            continue
+        linked = db.get(Finding, f.finding_id) if f.finding_id else None
+        if linked and linked.work_item_id and db.get(WorkItem, linked.work_item_id):
+            continue  # already has a work item
+        desc = f.description or ""
+        if f.recommendation:
+            desc += f"\n\n## Recommendation\n{f.recommendation}"
+        w = WorkItem(
+            title=(f.title or "VAPT finding")[:300], item_type="vuln", status="todo",
+            priority=_VAPT_PRIORITY.get((f.severity or "medium").lower(), "medium"),
+            assignee="", reporter=who, description=desc[:4000],
+            finding_id=f.finding_id,
+        )
+        db.add(w)
+        db.flush()
+        w.key = f"ASM-{w.id}"
+        if linked:
+            linked.work_item_id = w.id
+        created.append(w.key)
+    if created:
+        db.add(ActivityLog(actor=who, action="vapt_workitems_created", resource_type="vapt_report", resource_id=str(payload.group_id or ""), details={"count": len(created)}))
+    db.commit()
+    return {"created": len(created), "keys": created}
 
 
 def _decode_poc(data_url: str, dest_dir: str, name: str) -> str | None:
@@ -2884,6 +2934,7 @@ def vapt_generate(payload: VaptGenerateIn, request: Request, db: Session = Depen
         classification=meta.get("classification", "Confidential"),
         finding_count=len(findings), severity_summary=sev_sum,
         filename=filename, file_path=out_path,
+        group_id=payload.group_id, group_name=payload.group_name,
         created_by=_principal(request).get("username", "operator"),
     )
     db.add(rec)
@@ -2899,6 +2950,7 @@ def vapt_reports(request: Request, db: Session = Depends(get_db)):
         "id": r.id, "title": r.title, "client": r.client, "project": r.project,
         "classification": r.classification, "finding_count": r.finding_count,
         "severity_summary": r.severity_summary or {}, "filename": r.filename,
+        "group_id": r.group_id, "group_name": r.group_name,
         "created_by": r.created_by, "created_at": _dt(r.created_at),
     } for r in rows]
 

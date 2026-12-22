@@ -566,6 +566,8 @@ class VaptReport(Base):
     severity_summary: Mapped[dict] = mapped_column(JSON, default=dict)
     filename: Mapped[str] = mapped_column(String(255), default="")
     file_path: Mapped[str] = mapped_column(String(500), default="")
+    group_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    group_name: Mapped[str] = mapped_column(String(200), default="")
     created_by: Mapped[str] = mapped_column(String(80), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
