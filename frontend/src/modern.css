@@ -2906,3 +2906,16 @@ table tbody tr:hover td {
   padding: 3px 6px;
   font-size: 12px;
 }
+
+/* Ticket cell: internal work-item key + optional external ref */
+.ticket-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ticket-cell .ext-ref {
+  font-size: 11px;
+  color: var(--accent);
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}

@@ -149,6 +149,7 @@ class Finding(Base):
     assignee: Mapped[str] = mapped_column(String(80), default="")
     ticket_url: Mapped[str] = mapped_column(String(500), default="")
     ticket_ref: Mapped[str] = mapped_column(String(80), default="")
+    work_item_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     asset: Mapped[Asset | None] = relationship(back_populates="findings")
 

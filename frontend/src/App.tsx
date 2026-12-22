@@ -5853,16 +5853,19 @@ function FindingsPage({
         `/api/v1/findings/${r.id}/ticket${integrationId ? `?integration_id=${integrationId}` : ""}`,
         { method: "POST" },
       );
-      notify(`Ticket created: ${res.ticket_ref || res.ticket_url || "ok"}`);
+      notify(
+        res.work_item_key
+          ? `${res.work_item_key} created${res.ticket_ref ? ` · external ${res.ticket_ref}` : ""}`
+          : "Ticket filed",
+      );
       onRefresh();
     } catch (e: any) {
       notify(e.message, "error");
     }
   };
   const onFileClick = (r: any) => {
-    if (ticketTargets.length === 0)
-      notify("Configure a ticketing integration first (Admin ▸ Ticketing)", "error");
-    else if (ticketTargets.length === 1) fileTicket(r, ticketTargets[0].id);
+    // Always creates an internal work item; an external mirror is optional.
+    if (ticketTargets.length <= 1) fileTicket(r, ticketTargets[0]?.id);
     else setTicketPickRow(r);
   };
   const [riskRow, setRiskRow] = useState<any>(null);
@@ -6118,15 +6121,23 @@ function FindingsPage({
               key: "ticket",
               label: "Ticket",
               render: (r) =>
-                r.ticket_url || r.ticket_ref ? (
-                  <a
-                    href={r.ticket_url || "#"}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mono"
-                  >
-                    {r.ticket_ref || "open"}
-                  </a>
+                r.work_item_key ? (
+                  <span className="ticket-cell">
+                    <span className="wi-key mono" title="Internal work item">
+                      {r.work_item_key}
+                    </span>
+                    {r.ticket_url || r.ticket_ref ? (
+                      <a
+                        href={r.ticket_url || "#"}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mono ext-ref"
+                        title="External ticket"
+                      >
+                        {r.ticket_ref || "open"}
+                      </a>
+                    ) : null}
+                  </span>
                 ) : (
                   <button
                     className="button button-quiet button-sm"

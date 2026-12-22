@@ -140,6 +140,8 @@ def startup():
             connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN ticket_url VARCHAR(500) NOT NULL DEFAULT ''")
             connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN ticket_ref VARCHAR(80) NOT NULL DEFAULT ''")
             connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN resolved_at TIMESTAMPTZ NULL" if engine.dialect.name == "postgresql" else "ALTER TABLE findings ADD COLUMN resolved_at DATETIME NULL")
+        if "work_item_id" not in finding_columns:
+            connection.exec_driver_sql("ALTER TABLE findings ADD COLUMN work_item_id INTEGER NULL")
         if "user_owner" not in group_columns:
             connection.exec_driver_sql("ALTER TABLE asset_groups ADD COLUMN user_owner VARCHAR(160) NOT NULL DEFAULT ''")
         # Older releases stored every scan requester as "operator". Keep that
@@ -485,6 +487,8 @@ def _finding_dict(db: Session, finding: Finding):
         "risk_accepted_at": _dt(finding.risk_accepted_at), "risk_valid_until": _dt(finding.risk_valid_until),
         "risk_expired": bool(finding.risk_valid_until and finding.risk_valid_until < datetime.now(timezone.utc)) if finding.status == "accepted_risk" else False,
         "assignee": finding.assignee, "ticket_url": finding.ticket_url, "ticket_ref": finding.ticket_ref,
+        "work_item_id": finding.work_item_id,
+        "work_item_key": f"ASM-{finding.work_item_id}" if finding.work_item_id else "",
         **_finding_sla(finding),
         "first_seen": _dt(finding.first_seen), "last_seen": _dt(finding.last_seen),
     }
@@ -2702,28 +2706,60 @@ def delete_workitem(item_id: int, request: Request, db: Session = Depends(get_db
     return Response(status_code=204)
 
 
+_SEV_TO_PRIORITY = {"critical": "critical", "high": "high", "medium": "medium", "low": "low", "informational": "low"}
+
+
 @app.post("/api/v1/findings/{finding_id}/ticket")
-def push_finding_ticket(finding_id: int, request: Request, integration_id: int | None = None, db: Session = Depends(get_db)):
+def push_finding_ticket(finding_id: int, request: Request, integration_id: int | None = None,
+                        mirror: bool = True, db: Session = Depends(get_db)):
+    """File a ticket for a finding: always create (or reuse) an internal work item,
+    and optionally mirror it to a configured external tracker (Jira/GitHub/webhook)."""
+    who = _principal(request).get("username", "operator")
     if _principal(request).get("role") not in {"admin", "analyst", "network_operator"}:
         raise HTTPException(403, "Creating tickets requires the Analyst, Network Operator or Admin role")
     row = db.get(Finding, finding_id)
     if not row:
         raise HTTPException(404, "Finding not found")
-    integration = db.get(TicketIntegration, integration_id) if integration_id else \
+
+    # 1) Internal work item — create once per finding, reuse if it still exists.
+    work = db.get(WorkItem, row.work_item_id) if row.work_item_id else None
+    if not work:
+        work = WorkItem(
+            title=row.title[:300],
+            item_type="vuln" if (row.category or "").lower() in ("cve", "vulnerability") else "bug",
+            status="todo",
+            priority=_SEV_TO_PRIORITY.get(row.severity, "medium"),
+            assignee=row.assignee or "",
+            reporter=who,
+            description=(row.description or "")[:4000],
+            finding_id=row.id,
+        )
+        db.add(work)
+        db.flush()
+        work.key = f"ASM-{work.id}"
+        row.work_item_id = work.id
+        db.add(ActivityLog(actor=who, action="workitem_created", resource_type="work_item", resource_id=str(work.id), details={"from_finding": row.id, "key": work.key}))
+
+    # 2) Optional external mirror.
+    ext_detail = "internal only"
+    integration = db.get(TicketIntegration, integration_id) if integration_id else (
         db.scalar(select(TicketIntegration).where(TicketIntegration.enabled.is_(True)).order_by(TicketIntegration.id))
-    if not integration:
-        raise HTTPException(422, "No enabled ticketing integration is configured")
-    from .services.ticketing import create_ticket
-    result = create_ticket(integration, _finding_dict(db, row))
-    integration.last_status = ("ok: " if result["ok"] else "error: ") + str(result.get("detail", ""))[:200]
-    if result["ok"]:
-        row.ticket_url = result.get("url", "")
-        row.ticket_ref = result.get("ref", "")
-        db.add(ActivityLog(actor=_principal(request).get("username", "operator"), action="finding_ticketed", resource_type="finding", resource_id=str(row.id), details={"provider": integration.provider, "ref": row.ticket_ref, "url": row.ticket_url}))
+        if mirror else None
+    )
+    if integration:
+        from .services.ticketing import create_ticket
+        result = create_ticket(integration, _finding_dict(db, row))
+        integration.last_status = ("ok: " if result["ok"] else "error: ") + str(result.get("detail", ""))[:200]
+        ext_detail = integration.provider + ": " + str(result.get("detail", ""))
+        if result["ok"]:
+            row.ticket_url = work.external_url = result.get("url", "")
+            row.ticket_ref = work.external_ref = result.get("ref", "")
+            db.add(ActivityLog(actor=who, action="finding_ticketed", resource_type="finding", resource_id=str(row.id), details={"provider": integration.provider, "ref": row.ticket_ref, "url": row.ticket_url, "work_item": work.key}))
+
     db.commit()
-    if not result["ok"]:
-        raise HTTPException(502, f"Ticket creation failed: {result.get('detail')}")
-    return _finding_dict(db, row)
+    out = _finding_dict(db, row)
+    out["ticket_detail"] = ext_detail
+    return out
 
 
 def _aware_dt(dt):
