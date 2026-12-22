@@ -1881,6 +1881,9 @@ def run_scan_job(job_id: int):
                 _log(db, job.id, f"[{tool}] stage failed: {exc}; continuing with remaining stages", "WARNING")
                 return None
 
+        # Defined for every branch below: vulnerability_scan and the shared
+        # crawl/archive stages reference it even though only Full Scan populates it.
+        direct_targets = (job.parameters or {}).get("direct_targets", [])
         if job.job_type == "threat_hunt":
             from .correlation import correlate_asset_inventory
             result = correlate_asset_inventory(db)
@@ -1907,7 +1910,6 @@ def run_scan_job(job_id: int):
             # the root/new passive-discovery output. This prevents stale
             # http_live status from inflating the alive count and ensures every
             # known hostname participates in the current run.
-            direct_targets = (job.parameters or {}).get("direct_targets", [])
             additional_targets = (job.parameters or {}).get("additional_targets", [])
             previously_known_hosts = [] if direct_targets else _recheck_existing_group_hosts(db, group.id, roots)
             targets = list(direct_targets) if direct_targets else list(roots) + previously_known_hosts
